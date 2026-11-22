@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { SupabaseClient } from '@supabase/supabase-js';
 import { DEFAULT_SITE, MOCK_DAILY_REPORTS, MOCK_USERS } from '@/lib/mock-data';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest) {
           const { data: allProfiles } = await supabase.from('profiles').select('*');
           const { data: allSites } = await supabase.from('project_sites').select('*');
 
-          const enriched = rawReports.map((r: any) => ({
+          const enriched = rawReports.map((r: DailySiteReport) => ({
             ...r,
             reporter: (allProfiles || MOCK_USERS).find((p) => p.id === r.reporter_id) || {
               id: r.reporter_id,
@@ -369,7 +370,7 @@ export async function POST(req: NextRequest) {
 }
 
 // Helper untuk validasi hak akses Administrator
-async function verifyIsAdmin(supabase: any, adminUserId?: string): Promise<boolean> {
+async function verifyIsAdmin(supabase: SupabaseClient, adminUserId?: string): Promise<boolean> {
   if (!adminUserId) return false;
   try {
     const { data: userProfile } = await supabase
@@ -432,7 +433,7 @@ export async function PATCH(req: NextRequest) {
           );
         }
 
-        const updates: Record<string, any> = {
+        const updates: Record<string, unknown> = {
           updated_at: new Date().toISOString(),
         };
 

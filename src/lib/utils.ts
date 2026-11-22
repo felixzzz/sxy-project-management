@@ -1,5 +1,11 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import {
+  DailySiteReport,
+  WorkerCategoryItem,
+  WeatherTimelineItem,
+  ReportPhotoItem,
+} from '@/types/attendance';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -63,19 +69,19 @@ export function getDayNameID(dateStr: string): string {
 }
 
 export function generateWhatsAppReportText(report: any): string {
-  const dayName = report.work_day_name || 'Selasa';
-  const workHours = report.work_hours || 'Jam 08.00 sd 17.00 WIB';
-  const contractor = report.contractor_name || 'PT. BERCA BUANA SAKTI';
-  const category = report.work_category || 'PEKERJAAN PERSIAPAN';
+  const dayName = (report.work_day_name as string) || 'Selasa';
+  const workHours = (report.work_hours as string) || 'Jam 08.00 sd 17.00 WIB';
+  const contractor = (report.contractor_name as string) || 'PT. BERCA BUANA SAKTI';
+  const category = (report.work_category as string) || 'PEKERJAAN PERSIAPAN';
 
   let text = `Selamat sore dengan ini kami kirimkan update Laporan Harian Proyek Pembangunan Gedung Sekolah GJ - Guang Ming Pusat\n`;
-  text += `Hari ${dayName}  : ${formatDateID(report.report_date || report.created_at)}\n`;
+  text += `Hari ${dayName}  : ${formatDateID(report.report_date || report.created_at || new Date().toISOString())}\n`;
   text += `Waktu Kerja : ${workHours}\n\n`;
   text += `Karyawan staff dan pekerja Harian.\n\n`;
 
   text += `${category} :\n`;
   if (report.work_items && Array.isArray(report.work_items) && report.work_items.length > 0) {
-    report.work_items.forEach((item: string, idx: number) => {
+    (report.work_items as string[]).forEach((item: string, idx: number) => {
       text += `${idx + 1}. ${item}\n`;
     });
   } else if (report.work_completed) {
@@ -97,17 +103,17 @@ export function generateWhatsAppReportText(report: any): string {
   const s = report.staff_breakdown;
 
   if (Array.isArray(s) && s.length > 0) {
-    s.forEach((item: any, idx: number) => {
+    (s as WorkerCategoryItem[]).forEach((item: WorkerCategoryItem, idx: number) => {
       const name = item.name || `Staff ${idx + 1}`;
       const count = Number(item.count) || 0;
       const unit = item.unit || (name.toLowerCase().includes('eng') ? 'org' : 'orang');
       text += `${idx + 1}. ${name} : ${count} ${unit}\n`;
     });
     if (!staffTotal) {
-      staffTotal = s.reduce((acc: number, curr: any) => acc + (Number(curr.count) || 0), 0);
+      staffTotal = (s as WorkerCategoryItem[]).reduce((acc: number, curr: WorkerCategoryItem) => acc + (Number(curr.count) || 0), 0);
     }
   } else {
-    const staffMap = s || {
+    const staffMap = (s as Record<string, number> | undefined) || {
       pm: 1,
       sm: 1,
       eng: 1,
@@ -140,7 +146,7 @@ export function generateWhatsAppReportText(report: any): string {
     ];
 
     staffLabels.forEach(([label, key], idx) => {
-      const count = (staffMap as any)[key];
+      const count = (staffMap as Record<string, number>)[key];
       if (count !== undefined && count !== null) {
         const unit = key === 'eng' ? 'org' : 'orang';
         text += `${idx + 1}. ${label} : ${count} ${unit}\n`;
@@ -148,7 +154,7 @@ export function generateWhatsAppReportText(report: any): string {
     });
 
     if (!staffTotal) {
-      staffTotal = Object.values(staffMap).reduce((a: number, b: any) => a + (Number(b) || 0), 0) || 17;
+      staffTotal = Object.values(staffMap).reduce((a: number, b: unknown) => a + (Number(b) || 0), 0) || 17;
     }
   }
 
@@ -159,17 +165,17 @@ export function generateWhatsAppReportText(report: any): string {
   const m = report.manpower_breakdown;
 
   if (Array.isArray(m) && m.length > 0) {
-    m.forEach((item: any, idx: number) => {
+    (m as WorkerCategoryItem[]).forEach((item: WorkerCategoryItem, idx: number) => {
       const name = item.name || `Manpower ${idx + 1}`;
       const count = Number(item.count) || 0;
       const unit = item.unit || 'orang';
       text += `${idx + 1}. ${name} : ${count} ${unit}\n`;
     });
     if (!manpowerTotal) {
-      manpowerTotal = m.reduce((acc: number, curr: any) => acc + (Number(curr.count) || 0), 0);
+      manpowerTotal = (m as WorkerCategoryItem[]).reduce((acc: number, curr: WorkerCategoryItem) => acc + (Number(curr.count) || 0), 0);
     }
   } else {
-    const manpowerMap = m || {
+    const manpowerMap = (m as Record<string, number> | undefined) || {
       pekerja_sipil: 22,
       k3: 1,
       operator_excavator: 1,
@@ -184,14 +190,14 @@ export function generateWhatsAppReportText(report: any): string {
     ];
 
     manpowerLabels.forEach(([label, key], idx) => {
-      const count = (manpowerMap as any)[key];
+      const count = (manpowerMap as Record<string, number>)[key];
       if (count !== undefined && count !== null) {
         text += `${idx + 1}. ${label} : ${count} orang\n`;
       }
     });
 
     if (!manpowerTotal) {
-      manpowerTotal = Object.values(manpowerMap).reduce((a: number, b: any) => a + (Number(b) || 0), 0) || 25;
+      manpowerTotal = Object.values(manpowerMap).reduce((a: number, b: unknown) => a + (Number(b) || 0), 0) || 25;
     }
   }
 
@@ -206,7 +212,7 @@ export function generateWhatsAppReportText(report: any): string {
     Array.isArray(report.weather_timeline) &&
     report.weather_timeline.length > 0
   ) {
-    report.weather_timeline.forEach((item: any, idx: number) => {
+    (report.weather_timeline as (WeatherTimelineItem & { timeRange?: string })[]).forEach((item, idx: number) => {
       const timeStr = (item.time_range || item.timeRange || '').trim();
       const prefix = timeStr.toLowerCase().startsWith('jam') ? '' : 'Jam ';
       text += `${idx + 1}. ${prefix}${timeStr} = ${item.condition}\n`;
@@ -232,8 +238,8 @@ export function generateWhatsAppReportText(report: any): string {
 
   if (photosList.length > 0) {
     text += `\n--Dokumentasi Progres Lapangan (${photosList.length} Foto) :\n`;
-    photosList.forEach((p: any, idx: number) => {
-      const captionText = p.caption ? `: ${p.caption}` : '';
+    (photosList as (ReportPhotoItem | { caption?: string })[]).forEach((p, idx: number) => {
+      const captionText = 'caption' in p && p.caption ? `: ${p.caption}` : '';
       text += `${idx + 1}. Foto ${idx + 1}${captionText}\n`;
     });
   }

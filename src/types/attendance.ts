@@ -118,7 +118,7 @@ export type StaffBreakdown =
       logistics?: number;
       mekanik?: number;
       security?: number;
-      [key: string]: any;
+      [key: string]: number | undefined | unknown;
     };
 
 export type ManpowerBreakdown =
@@ -129,7 +129,7 @@ export type ManpowerBreakdown =
       operator_excavator?: number;
       operator_crane?: number;
       lainnya?: number;
-      [key: string]: any;
+      [key: string]: number | undefined | unknown;
     };
 
 export interface WeatherTimelineItem {

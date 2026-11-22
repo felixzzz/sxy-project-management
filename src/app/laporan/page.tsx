@@ -47,7 +47,7 @@ import {
 import { AppHeader } from '@/components/navigation/AppHeader';
 import { BottomNav } from '@/components/navigation/BottomNav';
 import { SiteCameraCapture } from '@/components/report/SiteCameraCapture';
-import { TimeDropdown15, minutesToTime } from '@/components/report/TimeDropdown15';
+import { minutesToTime } from '@/components/report/TimeDropdown15';
 import { useAuth } from '@/contexts/AuthContext';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -63,6 +63,15 @@ import {
 import { DEFAULT_SITE, DEFAULT_PROJECT_ZONES, MOCK_DAILY_REPORTS } from '@/lib/mock-data';
 import { formatDateID, formatDateTimeID, getDayNameID, generateWhatsAppReportText } from '@/lib/utils';
 import { isWithinGeofence } from '@/lib/geo/haversine';
+
+// 30-Minute Increment Options strictly between 08:00 and 22:00
+const TIME_OPTIONS_30MIN = [
+  '08:00', '08:30', '09:00', '09:30', '10:00', '10:30',
+  '11:00', '11:30', '12:00', '12:30', '13:00', '13:30',
+  '14:00', '14:30', '15:00', '15:30', '16:00', '16:30',
+  '17:00', '17:30', '18:00', '18:30', '19:00', '19:30',
+  '20:00', '20:30', '21:00', '21:30', '22:00'
+];
 
 interface WeatherTimelineRow {
   id: string;
@@ -158,7 +167,7 @@ export default function LaporanPage() {
   const [workCategory, setWorkCategory] = useState<string>('PEKERJAAN PERSIAPAN');
   const [reportDate, setReportDate] = useState<string>('');
   const [workDayName, setWorkDayName] = useState<string>('Senin');
-  const [workHours, setWorkHours] = useState<string>('Jam 08.00 sd 17.00 WIB');
+  const [workHours, setWorkHours] = useState<string>('Jam 09.00 sd 17.00 WIB');
 
   // Inisialisasi tanggal dan hari saat client mount (menghindari error prerender Next.js)
   useEffect(() => {
@@ -318,12 +327,19 @@ export default function LaporanPage() {
 
   const grandTotalWorkers = useMemo(() => staffTotal + manpowerTotal, [staffTotal, manpowerTotal]);
 
-  // 5. Catatan Cuaca Lapangan (Strict Time Format, 15-Minute Increment, Non-Overlapping)
-  const [selectedWeather, setSelectedWeather] = useState<WeatherCondition>('rainy');
+  // 5. Catatan Cuaca Lapangan (Default: 1 periode, 09:00 - 17:00 Cerah)
+  const [selectedWeather, setSelectedWeather] = useState<WeatherCondition>('sunny');
   const [weatherTimeline, setWeatherTimeline] = useState<WeatherTimelineRow[]>([
-    { id: '1', startTime: '08:00', endTime: '15:30', condition: 'Cerah' },
-    { id: '2', startTime: '15:30', endTime: '17:00', condition: 'Hujan' },
+    { id: '1', startTime: '09:00', endTime: '17:00', condition: 'Cerah' },
   ]);
+
+  // Otomatis sinkronkan status cuaca utama (sunny / rainy) berdasarkan timeline
+  useEffect(() => {
+    const hasRain = weatherTimeline.some((t) =>
+      t.condition.toLowerCase().includes('hujan') || t.condition.toLowerCase().includes('gerimis')
+    );
+    setSelectedWeather(hasRain ? 'rainy' : 'sunny');
+  }, [weatherTimeline]);
 
   // Real-time validation of weather timeline
   const weatherValidation = useMemo(() => {
@@ -335,6 +351,7 @@ export default function LaporanPage() {
     const lastRow = weatherTimeline[weatherTimeline.length - 1];
     let nextStart = '17:00';
     let nextEnd = '18:00';
+    let nextCondition = 'Hujan';
 
     if (lastRow) {
       nextStart = lastRow.endTime;
@@ -345,13 +362,14 @@ export default function LaporanPage() {
         const stepM = Math.min(22 * 60, lastEndM + 30);
         nextEnd = minutesToTime(stepM);
       }
+      nextCondition = lastRow.condition === 'Cerah' ? 'Hujan' : 'Cerah';
     }
 
     const newRow: WeatherTimelineRow = {
       id: `weather_${Date.now()}`,
       startTime: nextStart,
       endTime: nextEnd,
-      condition: 'Cerah',
+      condition: nextCondition,
     };
     setWeatherTimeline((prev) => [...prev, newRow]);
   };
@@ -1130,10 +1148,11 @@ export default function LaporanPage() {
                   onChange={(e) => setWorkHours(e.target.value)}
                   className="px-2.5 py-1 text-[11px] font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer"
                 >
-                  <option value="Jam 08.00 sd 17.00 WIB">Jam 08.00 sd 17.00 WIB (Normal)</option>
-                  <option value="Jam 08.00 sd 15.30 WIB">Jam 08.00 sd 15.30 WIB (Hujan Sore)</option>
-                  <option value="Jam 08.00 sd 21.00 WIB">Jam 08.00 sd 21.00 WIB (Lembur)</option>
-                  <option value="Jam 08.00 sd 22.00 WIB">Jam 08.00 sd 22.00 WIB (Lembur Cor)</option>
+                  <option value="Jam 09.00 sd 17.00 WIB">Jam 09.00 sd 17.00 WIB (Normal)</option>
+                  <option value="Jam 08.00 sd 17.00 WIB">Jam 08.00 sd 17.00 WIB</option>
+                  <option value="Jam 09.00 sd 15.30 WIB">Jam 09.00 sd 15.30 WIB (Hujan Sore)</option>
+                  <option value="Jam 09.00 sd 21.00 WIB">Jam 09.00 sd 21.00 WIB (Lembur)</option>
+                  <option value="Jam 09.00 sd 22.00 WIB">Jam 09.00 sd 22.00 WIB (Lembur Cor)</option>
                 </select>
               </div>
 
@@ -1470,16 +1489,16 @@ export default function LaporanPage() {
               </div>
             </div>
 
-            {/* Requirement 5: Catatan Cuaca Lapangan (Format Time, Kelipatan 30 Menit, Tidak Overlapping) */}
+            {/* Requirement 5: Catatan Cuaca Lapangan (Revamped & Super User-Friendly) */}
             <div id="weather-section" className="w-full bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800/80 shadow-xs space-y-3.5">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div>
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                     <Sun className="w-4 h-4 text-amber-500" />
-                    Kondisi Cuaca Lapangan (Log Waktu)
+                    Kondisi Cuaca Lapangan
                   </label>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                    Pukul 08:00 s/d 22:00 WIB • Kelipatan 30 menit • Tanpa overlap
+                    Default: Jam 09:00 s/d 17:00 • Cerah (Kelipatan 30 Menit)
                   </p>
                 </div>
 
@@ -1488,7 +1507,7 @@ export default function LaporanPage() {
                     <button
                       type="button"
                       onClick={handleAutoChainWeather}
-                      className="text-[10px] font-bold text-slate-600 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                      className="text-[10px] font-bold text-slate-600 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
                       title="Ratakan urutan jam bersambung tanpa ada overlap"
                     >
                       Rapatkan Urutan
@@ -1498,7 +1517,7 @@ export default function LaporanPage() {
                   <button
                     type="button"
                     onClick={handleAddWeatherRow}
-                    className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:text-amber-500 flex items-center gap-1 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1 rounded-lg border border-amber-500/20 cursor-pointer"
+                    className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:text-amber-500 flex items-center gap-1 bg-amber-50 dark:bg-amber-950/40 px-3 py-1.5 rounded-xl border border-amber-500/30 hover:bg-amber-500/10 transition-all cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Tambah Periode
@@ -1514,8 +1533,8 @@ export default function LaporanPage() {
                 </div>
               )}
 
-              {/* Weather rows matching full wrapper width */}
-              <div className="w-full space-y-2.5">
+              {/* Weather rows: clean, compact, intuitive */}
+              <div className="w-full space-y-3">
                 {weatherTimeline.map((row, idx) => {
                   const rowError = weatherValidation.rowErrors[row.id];
                   const duration = formatDuration(row.startTime, row.endTime);
@@ -1523,110 +1542,112 @@ export default function LaporanPage() {
                   return (
                     <div
                       key={row.id}
-                      className={`w-full p-3 rounded-xl border transition-all ${
+                      className={`w-full p-3.5 rounded-2xl border transition-all ${
                         rowError
                           ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-900/80 shadow-xs'
-                          : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200/60 dark:border-slate-700/60'
-                      } space-y-2.5`}
+                          : 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-800'
+                      } space-y-3`}
                     >
-                      {/* Header Periode: Nomor, Durasi, Pilihan Cuaca, Delete */}
-                      <div className="flex items-center justify-between gap-2">
+                      {/* Periode Header: Nomor, Durasi, Hapus */}
+                      <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                             Periode #{idx + 1}
                           </span>
-                          {duration ? (
-                            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-300">
-                              {duration}
+                          {duration && (
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/25">
+                              ⏱️ {duration}
                             </span>
-                          ) : null}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={row.condition}
-                            onChange={(e) =>
-                              handleUpdateWeather(row.id, 'condition', e.target.value)
-                            }
-                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer"
-                          >
-                            <option value="Cerah">☀️ Cerah</option>
-                            <option value="Berawan">⛅ Berawan</option>
-                            <option value="Hujan">🌧️ Hujan</option>
-                            <option value="Hujan Lebat">⛈️ Hujan Lebat (Stop Kerja)</option>
-                            <option value="Gerimis">🌦️ Gerimis</option>
-                          </select>
-
-                          {weatherTimeline.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWeather(row.id)}
-                              className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                              title="Hapus Periode Cuaca"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
                           )}
                         </div>
-                      </div>
 
-                      {/* Baris Time Selectors: Jam Mulai & Jam Selesai Menggunakan TimeDropdown15 */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start bg-white dark:bg-slate-900/90 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800">
-                        {/* Jam Mulai */}
-                        <TimeDropdown15
-                          label="Jam Mulai"
-                          value={row.startTime}
-                          onChange={(newVal) =>
-                            handleUpdateWeather(row.id, 'startTime', newVal)
-                          }
-                          quickPresets={['08:00', '12:00', '13:00', '15:30', '17:00']}
-                          hasError={!!rowError}
-                        />
-
-                        {/* Jam Selesai */}
-                        <TimeDropdown15
-                          label="Jam Selesai"
-                          value={row.endTime}
-                          onChange={(newVal) =>
-                            handleUpdateWeather(row.id, 'endTime', newVal)
-                          }
-                          referenceStartTime={row.startTime}
-                          isEndTime={true}
-                          quickPresets={['12:00', '15:30', '17:00', '18:00', '21:00', '22:00']}
-                          hasError={!!rowError}
-                        />
-                      </div>
-
-                      {/* Baris Shortcut Preset Waktu Cepat */}
-                      <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-200/50 dark:border-slate-700/50">
-                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                          <Sparkles className="w-3 h-3 text-amber-500" />
-                          Set Cepat:
-                        </span>
-                        {[
-                          { label: '08:00 - 15:30 (Cerah)', start: '08:00', end: '15:30' },
-                          { label: '15:30 - 17:00 (Hujan)', start: '15:30', end: '17:00' },
-                          { label: '08:00 - 12:00 (Pagi)', start: '08:00', end: '12:00' },
-                          { label: '13:00 - 17:00 (Siang)', start: '13:00', end: '17:00' },
-                          { label: '17:00 - 21:00 (Lembur)', start: '17:00', end: '21:00' },
-                          { label: '17:00 - 22:00 (Lembur Maks)', start: '17:00', end: '22:00' },
-                        ].map((preset) => (
+                        {weatherTimeline.length > 1 && (
                           <button
-                            key={preset.label}
                             type="button"
-                            onClick={() => {
-                              handleUpdateWeather(row.id, 'startTime', preset.start);
-                              handleUpdateWeather(row.id, 'endTime', preset.end);
-                            }}
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold transition-all cursor-pointer ${
-                              row.startTime === preset.start && row.endTime === preset.end
-                                ? 'bg-amber-500 text-slate-950 font-black shadow-xs ring-1 ring-amber-400'
-                                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                            }`}
+                            onClick={() => handleDeleteWeather(row.id)}
+                            className="text-[11px] font-bold text-rose-500 hover:text-rose-600 dark:hover:text-rose-400 flex items-center gap-1 hover:bg-rose-50 dark:hover:bg-rose-950/40 px-2 py-0.5 rounded-lg transition-colors cursor-pointer"
+                            title="Hapus Periode Ini"
                           >
-                            {preset.label}
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Hapus
                           </button>
-                        ))}
+                        )}
+                      </div>
+
+                      {/* 1-Tap Weather Selection Chips */}
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block mb-1.5">
+                          Kondisi Cuaca:
+                        </span>
+                        <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                          {[
+                            { label: 'Cerah', icon: '☀️' },
+                            { label: 'Berawan', icon: '⛅' },
+                            { label: 'Hujan', icon: '🌧️' },
+                            { label: 'Hujan Lebat', icon: '⛈️' },
+                            { label: 'Gerimis', icon: '🌦️' },
+                          ].map((item) => {
+                            const isSelected = row.condition === item.label;
+                            return (
+                              <button
+                                key={item.label}
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateWeather(row.id, 'condition', item.label)
+                                }
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-amber-500 text-slate-950 shadow-xs ring-2 ring-amber-400 font-black'
+                                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700'
+                                }`}
+                              >
+                                <span>{item.icon}</span>
+                                <span className="text-[11px]">{item.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Clean 2-Column Time Dropdowns */}
+                      <div className="grid grid-cols-2 gap-2.5 items-center pt-0.5">
+                        <div>
+                          <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                            Jam Mulai (WIB):
+                          </label>
+                          <select
+                            value={row.startTime}
+                            onChange={(e) =>
+                              handleUpdateWeather(row.id, 'startTime', e.target.value)
+                            }
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer shadow-xs"
+                          >
+                            {TIME_OPTIONS_30MIN.slice(0, -1).map((t) => (
+                              <option key={t} value={t}>
+                                {t} WIB
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                            Jam Selesai (WIB):
+                          </label>
+                          <select
+                            value={row.endTime}
+                            onChange={(e) =>
+                              handleUpdateWeather(row.id, 'endTime', e.target.value)
+                            }
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer shadow-xs"
+                          >
+                            {TIME_OPTIONS_30MIN.slice(1).map((t) => (
+                              <option key={t} value={t}>
+                                {t} WIB
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
 
                       {/* Error Message per baris jika ada */}
@@ -1641,9 +1662,100 @@ export default function LaporanPage() {
                 })}
               </div>
 
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                Format jam otomatis tersusun rapi: <span className="font-mono font-bold text-amber-600 dark:text-amber-400">08.00 s/d 15.30</span> saat disalin ke WhatsApp.
-              </p>
+              {/* Template Cuaca Cepat */}
+              <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block mb-1.5 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3 text-amber-500" />
+                  Template Cepat Cuaca:
+                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWeatherTimeline([
+                        { id: '1', startTime: '09:00', endTime: '17:00', condition: 'Cerah' },
+                      ]);
+                      setSuccessToast('Diatur ke: 09:00 - 17:00 Cerah');
+                      setTimeout(() => setSuccessToast(null), 2500);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                      weatherTimeline.length === 1 &&
+                      weatherTimeline[0].startTime === '09:00' &&
+                      weatherTimeline[0].endTime === '17:00' &&
+                      weatherTimeline[0].condition === 'Cerah'
+                        ? 'bg-amber-500 text-slate-950 font-black shadow-xs ring-1 ring-amber-400'
+                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    ☀️ Seharian Cerah (09:00 - 17:00)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWeatherTimeline([
+                        { id: '1', startTime: '09:00', endTime: '15:30', condition: 'Cerah' },
+                        { id: '2', startTime: '15:30', endTime: '17:00', condition: 'Hujan' },
+                      ]);
+                      setSuccessToast('Diatur ke: Hujan Sore (09:00-15:30 Cerah + 15:30-17:00 Hujan)');
+                      setTimeout(() => setSuccessToast(null), 2500);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                      weatherTimeline.length === 2 &&
+                      weatherTimeline[0].condition === 'Cerah' &&
+                      weatherTimeline[1].condition === 'Hujan'
+                        ? 'bg-amber-500 text-slate-950 font-black shadow-xs ring-1 ring-amber-400'
+                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    🌧️ Hujan Sore (15:30 - 17:00)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWeatherTimeline([
+                        { id: '1', startTime: '09:00', endTime: '13:00', condition: 'Cerah' },
+                        { id: '2', startTime: '13:00', endTime: '17:00', condition: 'Hujan' },
+                      ]);
+                      setSuccessToast('Diatur ke: Hujan Siang (09:00-13:00 Cerah + 13:00-17:00 Hujan)');
+                      setTimeout(() => setSuccessToast(null), 2500);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
+                  >
+                    🌧️ Hujan Siang (13:00 - 17:00)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWeatherTimeline([
+                        { id: '1', startTime: '09:00', endTime: '21:00', condition: 'Cerah' },
+                      ]);
+                      setSuccessToast('Diatur ke: Lembur (09:00 - 21:00 Cerah)');
+                      setTimeout(() => setSuccessToast(null), 2500);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
+                  >
+                    🌙 Lembur (s/d 21:00)
+                  </button>
+                </div>
+              </div>
+
+              {/* Format ringkas preview */}
+              <div className="p-2.5 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
+                <span className="font-bold text-amber-700 dark:text-amber-400 block text-[10px] uppercase tracking-wider">
+                  Tampilan WhatsApp:
+                </span>
+                <div className="font-mono text-[11px] text-slate-800 dark:text-slate-200 space-y-0.5">
+                  {weatherTimeline.map((item, idx) => (
+                    <div key={item.id} className="flex items-center gap-1.5">
+                      <span className="text-slate-400">{idx + 1}.</span>
+                      <span>Jam {item.startTime.replace(':', '.')} s/d {item.endTime.replace(':', '.')} = {item.condition}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Foto Progress Multiple & Keterangan Foto */}

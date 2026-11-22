@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { calculateDistanceHaversine } from '@/lib/geo/haversine';
-import { DEFAULT_SITE, MOCK_ATTENDANCES, MOCK_USERS } from '@/lib/mock-data';
+import { DEFAULT_SITE, MOCK_USERS } from '@/lib/mock-data';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 

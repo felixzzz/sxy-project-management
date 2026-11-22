@@ -18,7 +18,7 @@ export function GeofenceStatusCard({
   allowedRadius,
   onRefreshGPS,
 }: GeofenceStatusCardProps) {
-  const { status, distanceToSite, accuracy, isWithinRadius, errorMessage } = geoState;
+  const { status, distanceToSite, accuracy, errorMessage } = geoState;
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-amber-500/15 dark:border-amber-500/10 shadow-sm transition-all">

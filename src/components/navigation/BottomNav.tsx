@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Clock, History, Shield, Settings, FileText } from 'lucide-react';
+import { Clock, History, Shield, FileText } from 'lucide-react';
 import { UserRole } from '@/types/attendance';
 
 interface BottomNavProps {

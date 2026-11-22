@@ -4,7 +4,6 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { useRouter } from 'next/navigation';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { UserProfile } from '@/types/attendance';
-import { MOCK_USERS } from '@/lib/mock-data';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -115,7 +114,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [fetchProfile]);
 
   useEffect(() => {
-    refreshProfile();
+    let isMounted = true;
+
+    async function initAuth() {
+      if (!isSupabaseConfigured()) {
+        if (isMounted) setIsLoading(false);
+        return;
+      }
+
+      const supabase = createClient();
+      if (!supabase) {
+        if (isMounted) setIsLoading(false);
+        return;
+      }
+
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (!isMounted) return;
+
+        if (session?.user) {
+          const profile = await fetchProfile(session.user.id, session.user.email || '');
+          if (isMounted) setUser(profile);
+        } else {
+          if (isMounted) setUser(null);
+        }
+      } catch (err) {
+        console.error('Session error:', err);
+        if (isMounted) setUser(null);
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
+    }
+
+    void initAuth();
 
     const supabase = createClient();
     if (!supabase) return;
@@ -125,17 +159,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (session?.user) {
         const profile = await fetchProfile(session.user.id, session.user.email || '');
-        setUser(profile);
+        if (isMounted) setUser(profile);
       } else {
-        setUser(null);
+        if (isMounted) setUser(null);
       }
-      setIsLoading(false);
+      if (isMounted) setIsLoading(false);
     });
 
     return () => {
+      isMounted = false;
       subscription.unsubscribe();
     };
-  }, [fetchProfile, refreshProfile]);
+  }, [fetchProfile]);
 
   const logout = async () => {
     const supabase = createClient();

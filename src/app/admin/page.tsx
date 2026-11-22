@@ -2006,14 +2006,21 @@ function AdminDashboardInner() {
                     </div>
                   </div>
                   <div className="font-mono text-sm font-bold text-white space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] text-slate-400">08.00 - 15.30:</span>
-                      <span className="text-amber-400">Cerah ☀️</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] text-slate-400">15.30 - 17.00:</span>
-                      <span className="text-blue-400">Hujan 🌧️</span>
-                    </div>
+                    {reportsToday[0]?.weather_timeline && reportsToday[0].weather_timeline.length > 0 ? (
+                      reportsToday[0].weather_timeline.slice(0, 2).map((item, idx) => (
+                        <div key={idx} className="flex items-center justify-between">
+                          <span className="text-[11px] text-slate-400">{item.time_range || `${item.start_time || '09.00'} - ${item.end_time || '17.00'}`}:</span>
+                          <span className={item.condition.toLowerCase().includes('hujan') ? 'text-blue-400' : 'text-amber-400'}>
+                            {item.condition} {item.condition.toLowerCase().includes('hujan') ? '🌧️' : '☀️'}
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] text-slate-400">09.00 - 17.00:</span>
+                        <span className="text-amber-400">Cerah ☀️</span>
+                      </div>
+                    )}
                   </div>
                   <p className="text-[10px] text-slate-400 mt-2 font-medium">
                     Efek hujan tercatat resmi di log harian
