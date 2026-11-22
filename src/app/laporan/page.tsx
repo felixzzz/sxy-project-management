@@ -183,19 +183,8 @@ export default function LaporanPage() {
     'Area Pondasi Tower Crane & Direksi Keet'
   );
 
-  const QUICK_ZONE_SUGGESTIONS = [
-    'Area Pondasi Tower Crane',
-    'Direksi Keet Kontraktor',
-    'Barak Pekerja BBS',
-    'Gedung Sekolah GJ Lt. 1',
-    'Area Lab Test Mixindo',
-    'Akses Pintu Masuk Proyek',
-  ];
-
   // 2 & 3. Textarea State (Pekerjaan, Rencana Besok, Kendala)
-  const [workCompleted, setWorkCompleted] = useState<string>(
-    '1. Pekerjaan pemasangan bekisting Pondasi Tower Cran\n2. Pembuatan direksi keet kontraktor\n3. Pembuatan Barak pekerja\n4. Test Trial Mix Beton di Lab MIXINDO PT. MERAK JAYA BETON'
-  );
+  const [workCompleted, setWorkCompleted] = useState<string>('');
   const [workPlannedTomorrow, setWorkPlannedTomorrow] = useState<string>(
     'Pengecoran pondasi tower crane dan penyelesaian dinding direksi keet.'
   );
@@ -1196,27 +1185,6 @@ export default function LaporanPage() {
                   placeholder="Ketik lokasi spesifik (contoh: Area Pondasi Tower Crane, Direksi Keet...)"
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
-
-                {/* Quick Chips */}
-                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                  <span className="text-[10px] text-slate-400 font-semibold">Pilih Cepat:</span>
-                  {QUICK_ZONE_SUGGESTIONS.map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      onClick={() => {
-                        if (!selectedZone.trim()) {
-                          setSelectedZone(suggestion);
-                        } else if (!selectedZone.includes(suggestion)) {
-                          setSelectedZone(`${selectedZone}, ${suggestion}`);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded-md text-[10px] bg-slate-100 hover:bg-amber-100 dark:bg-slate-800 dark:hover:bg-amber-950/50 text-slate-700 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
-                    >
-                      + {suggestion}
-                    </button>
-                  ))}
-                </div>
               </div>
 
               {/* Requirement 2: Textarea Daftar Pekerjaan Mengikuti Panjangnya */}
@@ -1675,101 +1643,6 @@ export default function LaporanPage() {
                     </div>
                   );
                 })}
-              </div>
-
-              {/* Template Cuaca Cepat */}
-              <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
-                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block mb-1.5 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-amber-500" />
-                  Template Cepat Cuaca:
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWeatherTimeline([
-                        { id: '1', startTime: '09:00', endTime: '17:00', condition: 'Cerah' },
-                      ]);
-                      setSuccessToast('Diatur ke: 09:00 - 17:00 Cerah');
-                      setTimeout(() => setSuccessToast(null), 2500);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                      weatherTimeline.length === 1 &&
-                      weatherTimeline[0].startTime === '09:00' &&
-                      weatherTimeline[0].endTime === '17:00' &&
-                      weatherTimeline[0].condition === 'Cerah'
-                        ? 'bg-amber-500 text-slate-950 font-black shadow-xs ring-1 ring-amber-400'
-                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    ☀️ Seharian Cerah (09:00 - 17:00)
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWeatherTimeline([
-                        { id: '1', startTime: '09:00', endTime: '15:30', condition: 'Cerah' },
-                        { id: '2', startTime: '15:30', endTime: '17:00', condition: 'Hujan' },
-                      ]);
-                      setSuccessToast('Diatur ke: Hujan Sore (09:00-15:30 Cerah + 15:30-17:00 Hujan)');
-                      setTimeout(() => setSuccessToast(null), 2500);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
-                      weatherTimeline.length === 2 &&
-                      weatherTimeline[0].condition === 'Cerah' &&
-                      weatherTimeline[1].condition === 'Hujan'
-                        ? 'bg-amber-500 text-slate-950 font-black shadow-xs ring-1 ring-amber-400'
-                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    🌧️ Hujan Sore (15:30 - 17:00)
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWeatherTimeline([
-                        { id: '1', startTime: '09:00', endTime: '13:00', condition: 'Cerah' },
-                        { id: '2', startTime: '13:00', endTime: '17:00', condition: 'Hujan' },
-                      ]);
-                      setSuccessToast('Diatur ke: Hujan Siang (09:00-13:00 Cerah + 13:00-17:00 Hujan)');
-                      setTimeout(() => setSuccessToast(null), 2500);
-                    }}
-                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
-                  >
-                    🌧️ Hujan Siang (13:00 - 17:00)
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWeatherTimeline([
-                        { id: '1', startTime: '09:00', endTime: '21:00', condition: 'Cerah' },
-                      ]);
-                      setSuccessToast('Diatur ke: Lembur (09:00 - 21:00 Cerah)');
-                      setTimeout(() => setSuccessToast(null), 2500);
-                    }}
-                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
-                  >
-                    🌙 Lembur (s/d 21:00)
-                  </button>
-                </div>
-              </div>
-
-              {/* Format ringkas preview */}
-              <div className="p-2.5 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
-                <span className="font-bold text-amber-700 dark:text-amber-400 block text-[10px] uppercase tracking-wider">
-                  Tampilan WhatsApp:
-                </span>
-                <div className="font-mono text-[11px] text-slate-800 dark:text-slate-200 space-y-0.5">
-                  {weatherTimeline.map((item, idx) => (
-                    <div key={item.id} className="flex items-center gap-1.5">
-                      <span className="text-slate-400">{idx + 1}.</span>
-                      <span>Jam {item.startTime.replace(':', '.')} s/d {item.endTime.replace(':', '.')} = {item.condition}</span>
-                    </div>
-                  ))}
-                </div>
               </div>
             </div>
 
