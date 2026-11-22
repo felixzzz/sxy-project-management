@@ -34,52 +34,64 @@ export function LiveCameraCapture({
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [retryKey, setRetryKey] = useState<number>(0);
 
-  // Mulai stream kamera WebRTC
-  const startCamera = useCallback(async () => {
+  const startCamera = useCallback(() => {
     setIsLoading(true);
     setCameraError(null);
-
-    // Matikan stream sebelumnya jika ada
-    if (stream) {
-      stream.getTracks().forEach((track) => track.stop());
-    }
-
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Browser tidak mendukung akses kamera langsung. Gunakan mode kamera native.');
-      }
-
-      const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: facingMode,
-          width: { ideal: 720 },
-          height: { ideal: 960 },
-        },
-        audio: false,
-      });
-
-      setStream(mediaStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-      }
-    } catch (err: unknown) {
-      console.warn('Gagal membuka kamera WebRTC:', err);
-      const message = err instanceof Error ? err.message : 'Izin kamera ditolak';
-      setCameraError(message);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [facingMode]);
+    setRetryKey((prev) => prev + 1);
+  }, []);
 
   useEffect(() => {
-    startCamera();
+    let activeStream: MediaStream | null = null;
+    let isCancelled = false;
+
+    async function enableCamera() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('Browser tidak mendukung akses kamera langsung. Gunakan mode kamera native.');
+        }
+
+        const mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: facingMode,
+            width: { ideal: 720 },
+            height: { ideal: 960 },
+          },
+          audio: false,
+        });
+
+        if (isCancelled) {
+          mediaStream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+
+        activeStream = mediaStream;
+        setStream(mediaStream);
+        if (videoRef.current) {
+          videoRef.current.srcObject = mediaStream;
+        }
+      } catch (err: unknown) {
+        if (isCancelled) return;
+        console.warn('Gagal membuka kamera WebRTC:', err);
+        const message = err instanceof Error ? err.message : 'Izin kamera ditolak';
+        setCameraError(message);
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void enableCamera();
+
     return () => {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
+      isCancelled = true;
+      if (activeStream) {
+        activeStream.getTracks().forEach((track) => track.stop());
       }
     };
-  }, [facingMode]);
+  }, [facingMode, retryKey]);
 
   // Mengganti kamera depan / belakang
   const toggleFacingMode = () => {

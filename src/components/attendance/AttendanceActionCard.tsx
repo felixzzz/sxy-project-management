@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import { Camera, CheckCircle2, Clock, LogIn, LogOut, Loader2, AlertCircle } from 'lucide-react';
 import { LiveCameraCapture } from './LiveCameraCapture';
-import { UserProfile, ProjectSite, GeolocationState } from '@/types/attendance';
+import { UserProfile, ProjectSite, GeolocationState, AttendanceRecord } from '@/types/attendance';
 import { formatTimeID, formatDateID } from '@/lib/utils';
 
 interface AttendanceActionCardProps {
@@ -15,7 +15,7 @@ interface AttendanceActionCardProps {
   hasCheckedOutToday: boolean;
   checkInTimeToday?: string;
   checkOutTimeToday?: string;
-  onAttendanceSuccess: (record: any) => void;
+  onAttendanceSuccess: (record: AttendanceRecord) => void;
 }
 
 export function AttendanceActionCard({
@@ -38,11 +38,16 @@ export function AttendanceActionCard({
 
   // Update jam digital secara realtime setiap 1 detik
   useEffect(() => {
-    setCurrentTime(new Date());
+    const timer = setTimeout(() => {
+      setCurrentTime(new Date());
+    }, 0);
     const interval = setInterval(() => {
       setCurrentTime(new Date());
     }, 1000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
   }, []);
 
   const { isWithinRadius, distanceToSite, latitude, longitude, accuracy } = geoState;

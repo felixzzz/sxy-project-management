@@ -7,18 +7,13 @@ import {
   FileText,
   Camera,
   Sun,
-  Cloud,
-  CloudRain,
-  CloudLightning,
   Users,
   MapPin,
   CheckCircle2,
   AlertTriangle,
   Loader2,
   Calendar,
-  Layers,
   Sparkles,
-  ArrowRight,
   Clock,
   ChevronRight,
   ChevronLeft,
@@ -27,21 +22,17 @@ import {
   History,
   Send,
   Plus,
-  Minus,
   Copy,
   Check,
   Share2,
-  MessageSquare,
   ChevronDown,
   ChevronUp,
   HardHat,
-  Truck,
   Building,
   Trash2,
   ImagePlus,
   Edit3,
   Lock,
-  Save,
 } from 'lucide-react';
 
 import { AppHeader } from '@/components/navigation/AppHeader';
@@ -53,14 +44,13 @@ import { createClient } from '@/lib/supabase/client';
 import {
   WeatherCondition,
   DailySiteReport,
-  ProjectZone,
   ProjectSite,
   GeolocationState,
   WorkerCategoryItem,
   ReportPhotoItem,
   WeatherTimelineItem,
 } from '@/types/attendance';
-import { DEFAULT_SITE, DEFAULT_PROJECT_ZONES, MOCK_DAILY_REPORTS } from '@/lib/mock-data';
+import { DEFAULT_SITE, MOCK_DAILY_REPORTS } from '@/lib/mock-data';
 import { formatDateID, formatDateTimeID, getDayNameID, generateWhatsAppReportText } from '@/lib/utils';
 import { isWithinGeofence } from '@/lib/geo/haversine';
 
@@ -112,7 +102,7 @@ const validateWeatherTimeline = (rows: WeatherTimelineRow[]): WeatherValidationR
   let generalError: string | undefined;
 
   // 1. Validasi jam selesai harus lebih besar dari jam mulai
-  rows.forEach((row, idx) => {
+  rows.forEach((row) => {
     const startM = timeToMinutes(row.startTime);
     const endM = timeToMinutes(row.endTime);
 
@@ -163,7 +153,7 @@ export default function LaporanPage() {
   const [isLoadingReports, setIsLoadingReports] = useState<boolean>(true);
 
   // Form Header State
-  const [contractorName, setContractorName] = useState<string>('PT. BERCA BUANA SAKTI');
+  const [contractorName] = useState<string>('PT. BERCA BUANA SAKTI');
   const [workCategory, setWorkCategory] = useState<string>('PEKERJAAN PERSIAPAN');
   const [reportDate, setReportDate] = useState<string>('');
   const [workDayName, setWorkDayName] = useState<string>('Senin');
@@ -171,13 +161,16 @@ export default function LaporanPage() {
 
   // Inisialisasi tanggal dan hari saat client mount (menghindari error prerender Next.js)
   useEffect(() => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    const formatted = `${year}-${month}-${day}`;
-    setReportDate(formatted);
-    setWorkDayName(getDayNameID(formatted));
+    const timer = setTimeout(() => {
+      const now = new Date();
+      const year = now.getFullYear();
+      const month = String(now.getMonth() + 1).padStart(2, '0');
+      const day = String(now.getDate()).padStart(2, '0');
+      const formatted = `${year}-${month}-${day}`;
+      setReportDate(formatted);
+      setWorkDayName(getDayNameID(formatted));
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handleDateChange = (newDate: string) => {
@@ -272,7 +265,7 @@ export default function LaporanPage() {
     setShowStaffSection(true);
   };
 
-  const handleUpdateStaff = (id: string, field: 'name' | 'count' | 'unit', val: any) => {
+  const handleUpdateStaff = (id: string, field: 'name' | 'count' | 'unit', val: string | number) => {
     setStaffList((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
@@ -300,7 +293,7 @@ export default function LaporanPage() {
     setShowManpowerSection(true);
   };
 
-  const handleUpdateManpower = (id: string, field: 'name' | 'count' | 'unit', val: any) => {
+  const handleUpdateManpower = (id: string, field: 'name' | 'count' | 'unit', val: string | number) => {
     setManpowerList((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
@@ -328,17 +321,16 @@ export default function LaporanPage() {
   const grandTotalWorkers = useMemo(() => staffTotal + manpowerTotal, [staffTotal, manpowerTotal]);
 
   // 5. Catatan Cuaca Lapangan (Default: 1 periode, 09:00 - 17:00 Cerah)
-  const [selectedWeather, setSelectedWeather] = useState<WeatherCondition>('sunny');
   const [weatherTimeline, setWeatherTimeline] = useState<WeatherTimelineRow[]>([
     { id: '1', startTime: '09:00', endTime: '17:00', condition: 'Cerah' },
   ]);
 
   // Otomatis sinkronkan status cuaca utama (sunny / rainy) berdasarkan timeline
-  useEffect(() => {
+  const selectedWeather: WeatherCondition = useMemo(() => {
     const hasRain = weatherTimeline.some((t) =>
       t.condition.toLowerCase().includes('hujan') || t.condition.toLowerCase().includes('gerimis')
     );
-    setSelectedWeather(hasRain ? 'rainy' : 'sunny');
+    return hasRain ? 'rainy' : 'sunny';
   }, [weatherTimeline]);
 
   // Real-time validation of weather timeline
@@ -620,7 +612,7 @@ export default function LaporanPage() {
     loadSite();
   }, []);
 
-  // Fetch reports list
+  // Fetch reports list (manual refresh)
   const fetchReports = useCallback(async () => {
     setIsLoadingReports(true);
     try {
@@ -638,19 +630,42 @@ export default function LaporanPage() {
     }
   }, []);
 
+  // Initial load
   useEffect(() => {
-    fetchReports();
-  }, [fetchReports]);
+    let isCancelled = false;
+    async function loadInitialReports() {
+      try {
+        const res = await fetch('/api/reports');
+        const json = await res.json();
+        if (isCancelled) return;
+        if (res.ok && json.data) {
+          setReports(json.data);
+        } else {
+          setReports(MOCK_DAILY_REPORTS);
+        }
+      } catch {
+        if (!isCancelled) setReports(MOCK_DAILY_REPORTS);
+      } finally {
+        if (!isCancelled) setIsLoadingReports(false);
+      }
+    }
+    void loadInitialReports();
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
 
   // Geolocation Watcher
   useEffect(() => {
     if (!('geolocation' in navigator)) {
-      setGeoState((prev) => ({
-        ...prev,
-        status: 'unavailable',
-        errorMessage: 'GPS tidak didukung oleh browser.',
-      }));
-      return;
+      const timer = setTimeout(() => {
+        setGeoState((prev) => ({
+          ...prev,
+          status: 'unavailable',
+          errorMessage: 'GPS tidak didukung oleh browser.',
+        }));
+      }, 0);
+      return () => clearTimeout(timer);
     }
 
     const watchId = navigator.geolocation.watchPosition(
@@ -2117,7 +2132,7 @@ export default function LaporanPage() {
                         <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-700/80 text-[11px] text-slate-600 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                           <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                           <span className="font-semibold text-slate-700 dark:text-slate-300">Cuaca:</span>
-                          {rep.weather_timeline.map((wt: any, wIdx: number) => (
+                          {rep.weather_timeline.map((wt: WeatherTimelineItem, wIdx: number) => (
                             <span
                               key={wIdx}
                               className="font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 rounded text-[10px] text-slate-800 dark:text-slate-200"
@@ -2388,6 +2403,7 @@ export default function LaporanPage() {
                             : 'border-slate-700 opacity-60 hover:opacity-100'
                         }`}
                       >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={p.url} alt="" className="w-full h-full object-cover" />
                       </button>
                     ))}

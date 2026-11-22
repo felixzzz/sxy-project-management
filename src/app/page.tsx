@@ -111,17 +111,17 @@ export default function HomePage() {
   );
 
   // Start HTML5 Geolocation Watcher Asli dari HP/Perangkat
-  const initGeolocation = useCallback(() => {
+  useEffect(() => {
     if (!('geolocation' in navigator)) {
-      setGeoState((prev) => ({
-        ...prev,
-        status: 'unavailable',
-        errorMessage: 'GPS tidak didukung oleh browser ini.',
-      }));
-      return;
+      const timer = setTimeout(() => {
+        setGeoState((prev) => ({
+          ...prev,
+          status: 'unavailable',
+          errorMessage: 'GPS tidak didukung oleh browser ini.',
+        }));
+      }, 0);
+      return () => clearTimeout(timer);
     }
-
-    setGeoState((prev) => ({ ...prev, status: 'requesting' }));
 
     const watchId = navigator.geolocation.watchPosition(
       (position) => {
@@ -157,12 +157,15 @@ export default function HomePage() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, [updateGeoPosition]);
 
-  useEffect(() => {
-    const cleanup = initGeolocation();
-    return () => {
-      if (cleanup) cleanup();
-    };
-  }, [initGeolocation]);
+  const handleRefreshGPS = useCallback(() => {
+    setGeoState((prev) => ({ ...prev, status: 'requesting' }));
+    if (!('geolocation' in navigator)) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => updateGeoPosition(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
+      (err) => console.warn('Refresh GPS error:', err),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  }, [updateGeoPosition]);
 
   const handleAttendanceSuccess = (newRecord: AttendanceRecord) => {
     setTodayRecord(newRecord);
@@ -213,7 +216,7 @@ export default function HomePage() {
           geoState={geoState}
           siteName={site.name}
           allowedRadius={site.radius_meters}
-          onRefreshGPS={initGeolocation}
+          onRefreshGPS={handleRefreshGPS}
         />
 
         {/* 2. Mini Map Visualizer (Leaflet + OpenStreetMap) */}

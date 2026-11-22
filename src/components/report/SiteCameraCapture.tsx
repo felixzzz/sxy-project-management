@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { Camera, RefreshCw, CheckCircle2, AlertTriangle, SwitchCamera, X, MapPin, Sparkles } from 'lucide-react';
+import { Camera, RefreshCw, CheckCircle2, AlertTriangle, SwitchCamera, X } from 'lucide-react';
 import { formatDateTimeID } from '@/lib/utils';
 import { WeatherCondition } from '@/types/attendance';
 
@@ -56,50 +56,64 @@ export function SiteCameraCapture({
     }
   };
 
-  // Mulai stream kamera WebRTC
-  const startCamera = useCallback(async () => {
+  const [retryKey, setRetryKey] = useState<number>(0);
+
+  const startCamera = useCallback(() => {
     setIsLoading(true);
     setCameraError(null);
-
-    if (stream) {
-      stream.getTracks().forEach((track) => track.stop());
-    }
-
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Browser tidak mendukung akses kamera langsung. Gunakan mode kamera native.');
-      }
-
-      const mediaStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: facingMode,
-          width: { ideal: 1280 },
-          height: { ideal: 960 },
-        },
-        audio: false,
-      });
-
-      setStream(mediaStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-      }
-    } catch (err: unknown) {
-      console.warn('Gagal membuka kamera WebRTC:', err);
-      const message = err instanceof Error ? err.message : 'Izin kamera ditolak';
-      setCameraError(message);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [facingMode]);
+    setRetryKey((prev) => prev + 1);
+  }, []);
 
   useEffect(() => {
-    startCamera();
+    let activeStream: MediaStream | null = null;
+    let isCancelled = false;
+
+    async function enableCamera() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('Browser tidak mendukung akses kamera langsung. Gunakan mode kamera native.');
+        }
+
+        const mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: facingMode,
+            width: { ideal: 1280 },
+            height: { ideal: 960 },
+          },
+          audio: false,
+        });
+
+        if (isCancelled) {
+          mediaStream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+
+        activeStream = mediaStream;
+        setStream(mediaStream);
+        if (videoRef.current) {
+          videoRef.current.srcObject = mediaStream;
+        }
+      } catch (err: unknown) {
+        if (isCancelled) return;
+        console.warn('Gagal membuka kamera WebRTC:', err);
+        const message = err instanceof Error ? err.message : 'Izin kamera ditolak';
+        setCameraError(message);
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void enableCamera();
+
     return () => {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
+      isCancelled = true;
+      if (activeStream) {
+        activeStream.getTracks().forEach((track) => track.stop());
       }
     };
-  }, [facingMode]);
+  }, [facingMode, retryKey]);
 
   const toggleFacingMode = () => {
     setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'));
@@ -130,7 +144,7 @@ export function SiteCameraCapture({
     // Baris 1: Header Yayasan & Nama Proyek & Kontraktor
     ctx.fillStyle = '#fbbf24';
     ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('🏛️ YAYASAN GUANG JI • PT. BERCA BUANA SAKTI • SEKOLAH GUANG MING PUSAT', 16, height - bannerHeight + 22);
+    ctx.fillText(`🏛️ YAYASAN GUANG JI • PT. BERCA BUANA SAKTI • ${siteName.toUpperCase()}`, 16, height - bannerHeight + 22);
 
     // Baris 2: Nama Zona Proyek (Sangat penting untuk identifikasi lapangan)
     ctx.fillStyle = '#ffffff';

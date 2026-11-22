@@ -68,11 +68,11 @@ export function getDayNameID(dateStr: string): string {
   }
 }
 
-export function generateWhatsAppReportText(report: any): string {
-  const dayName = (report.work_day_name as string) || 'Selasa';
-  const workHours = (report.work_hours as string) || 'Jam 08.00 sd 17.00 WIB';
-  const contractor = (report.contractor_name as string) || 'PT. BERCA BUANA SAKTI';
-  const category = (report.work_category as string) || 'PEKERJAAN PERSIAPAN';
+export function generateWhatsAppReportText(report: Partial<DailySiteReport>): string {
+  const dayName = report.work_day_name || 'Selasa';
+  const workHours = report.work_hours || 'Jam 08.00 sd 17.00 WIB';
+  const contractor = report.contractor_name || 'PT. BERCA BUANA SAKTI';
+  const category = report.work_category || 'PEKERJAAN PERSIAPAN';
 
   let text = `Selamat sore dengan ini kami kirimkan update Laporan Harian Proyek Pembangunan Gedung Sekolah GJ - Guang Ming Pusat\n`;
   text += `Hari ${dayName}  : ${formatDateID(report.report_date || report.created_at || new Date().toISOString())}\n`;
