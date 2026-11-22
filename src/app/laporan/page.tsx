@@ -185,12 +185,8 @@ export default function LaporanPage() {
 
   // 2 & 3. Textarea State (Pekerjaan, Rencana Besok, Kendala)
   const [workCompleted, setWorkCompleted] = useState<string>('');
-  const [workPlannedTomorrow, setWorkPlannedTomorrow] = useState<string>(
-    'Pengecoran pondasi tower crane dan penyelesaian dinding direksi keet.'
-  );
-  const [obstacles, setObstacles] = useState<string>(
-    'Hujan jam 15.30 s/d 17.00 WIB memperlambat mobilisasi material semen ke barak.'
-  );
+  const [workPlannedTomorrow, setWorkPlannedTomorrow] = useState<string>('');
+  const [obstacles, setObstacles] = useState<string>('');
 
   // Auto-resize refs for textareas
   const workCompletedRef = useRef<HTMLTextAreaElement | null>(null);
@@ -967,6 +963,9 @@ export default function LaporanPage() {
       setSuccessToast('Laporan Harian Proyek (BBS & Guang Ming) berhasil disimpan & disinkronisasi!');
       setTimeout(() => setSuccessToast(null), 5000);
 
+      setWorkCompleted('');
+      setWorkPlannedTomorrow('');
+      setObstacles('');
       setProgressPhotos([]);
       fetchReports();
       setActiveSubTab('history');
