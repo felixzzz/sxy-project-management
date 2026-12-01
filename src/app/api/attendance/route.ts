@@ -172,7 +172,28 @@ export async function POST(req: NextRequest) {
 
           return NextResponse.json({ success: true, data });
         } else {
-          // Check-out: Update record hari ini
+          // Check-out: Ambil 1 record absensi masuk terbaru yang belum memiliki check_out_time
+          const { data: openRecord, error: findError } = await supabase
+            .from('attendances')
+            .select('id')
+            .eq('user_id', safeUserId)
+            .is('check_out_time', null)
+            .order('check_in_time', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (findError) {
+            console.error('Supabase attendances find open record error:', findError);
+            return NextResponse.json({ error: findError.message }, { status: 500 });
+          }
+
+          if (!openRecord) {
+            return NextResponse.json(
+              { error: 'Data absensi masuk yang belum pulang tidak ditemukan.' },
+              { status: 404 }
+            );
+          }
+
           const { data, error } = await supabase
             .from('attendances')
             .update({
@@ -184,13 +205,20 @@ export async function POST(req: NextRequest) {
               check_out_photo_url: photoUrl,
               notes: notes || null,
             })
-            .eq('user_id', safeUserId)
-            .is('check_out_time', null)
+            .eq('id', openRecord.id)
             .select('*')
-            .single();
+            .maybeSingle();
 
           if (error) {
+            console.error('Supabase attendances check-out update error:', error);
             return NextResponse.json({ error: error.message }, { status: 500 });
+          }
+
+          if (!data) {
+            return NextResponse.json(
+              { error: 'Gagal memperbarui data absensi pulang.' },
+              { status: 404 }
+            );
           }
 
           return NextResponse.json({ success: true, data });
