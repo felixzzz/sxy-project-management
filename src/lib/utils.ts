@@ -1,6 +1,7 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import {
+import type {
+  AttendanceStatus,
   DailySiteReport,
   WorkerCategoryItem,
   WeatherTimelineItem,
@@ -9,6 +10,180 @@ import {
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+const WIB_TIMEZONE = 'Asia/Jakarta';
+const INDONESIAN_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+/**
+ * Mengonversi Date atau ISO string apa pun menjadi tanggal kalender WIB ('YYYY-MM-DD').
+ * Mencegah bug absensi sebelum jam 07:00 WIB tercatat di hari sebelumnya (UTC).
+ */
+export function toWIBDateString(input?: string | Date): string {
+  try {
+    if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+      return input.trim();
+    }
+    const date = input ? new Date(input) : new Date();
+    if (Number.isNaN(date.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: WIB_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (year && month && day) return `${year}-${month}-${day}`;
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Menghasilkan batas awal & akhir hari dalam zona waktu WIB (00:00:00.000+07:00 s/d 23:59:59.999+07:00)
+ * dalam format UTC ISO untuk query range Supabase yang akurat.
+ */
+export function getWIBDayBoundsISO(wibDateStr?: string): {
+  dateStr: string;
+  startISO: string;
+  endISO: string;
+} {
+  const dateStr =
+    wibDateStr && /^\d{4}-\d{2}-\d{2}$/.test(wibDateStr)
+      ? wibDateStr
+      : toWIBDateString(new Date());
+  const startISO = new Date(`${dateStr}T00:00:00.000+07:00`).toISOString();
+  const endISO = new Date(`${dateStr}T23:59:59.999+07:00`).toISOString();
+  return { dateStr, startISO, endISO };
+}
+
+/**
+ * Mengambil komponen waktu (tahun, bulan 0-11, tanggal, jam, menit, nama hari) dalam WIB.
+ */
+export function getWIBParts(input?: string | Date): {
+  year: number;
+  monthIndex: number;
+  day: number;
+  hour: number;
+  minute: number;
+  dayNameID: string;
+} {
+  const date = input ? new Date(input) : new Date();
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: WIB_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    weekday: 'short',
+    hour12: false,
+  });
+
+  const parts = formatter.formatToParts(date);
+  const getVal = (type: string) => parts.find((p) => p.type === type)?.value || '0';
+  const year = Number(getVal('year'));
+  const monthIndex = Math.max(0, Number(getVal('month')) - 1);
+  const day = Number(getVal('day'));
+  const rawHour = Number(getVal('hour'));
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(getVal('minute'));
+
+  const weekdayMap: Record<string, string> = {
+    Sun: 'Minggu',
+    Mon: 'Senin',
+    Tue: 'Selasa',
+    Wed: 'Rabu',
+    Thu: 'Kamis',
+    Fri: 'Jumat',
+    Sat: 'Sabtu',
+  };
+  const wkShort = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
+  const dayNameID = weekdayMap[wkShort] || INDONESIAN_DAYS[date.getDay()] || 'Senin';
+
+  return { year, monthIndex, day, hour, minute, dayNameID };
+}
+
+export function parseTimeToMinutes(timeStr?: string, fallbackMinutes: number = 8 * 60): number {
+  if (!timeStr) return fallbackMinutes;
+  const cleaned = timeStr.trim().replace('.', ':');
+  const [hStr, mStr] = cleaned.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return fallbackMinutes;
+  return h * 60 + m;
+}
+
+/**
+ * Menentukan status presensi masuk ('present' atau 'late') berdasarkan jam kerja site & toleransi menit dalam WIB.
+ */
+export function determineCheckInStatus(
+  checkInTime: Date | string,
+  workStartTime: string = '08:00',
+  lateToleranceMinutes: number = 15
+): 'present' | 'late' {
+  const { hour, minute } = getWIBParts(checkInTime);
+  const checkInMinutes = hour * 60 + minute;
+  const startMinutes = parseTimeToMinutes(workStartTime, 8 * 60);
+  const tolerance = Number.isFinite(Number(lateToleranceMinutes))
+    ? Math.max(0, Number(lateToleranceMinutes))
+    : 15;
+
+  return checkInMinutes > startMinutes + tolerance ? 'late' : 'present';
+}
+
+/**
+ * Menentukan status saat check-out: pertahankan 'late' jika masuk terlambat;
+ * jika tepat waktu dan lewat >= 30 menit dari jam pulang resmi (serta allowOvertime aktif), tandai 'overtime'.
+ */
+export function determineCheckOutStatus(
+  currentStatus: AttendanceStatus,
+  checkOutTime: Date | string,
+  workEndTime: string = '17:00',
+  allowOvertime: boolean = true
+): AttendanceStatus {
+  if (currentStatus === 'late') return 'late';
+  if (!allowOvertime) return currentStatus;
+
+  const { hour, minute } = getWIBParts(checkOutTime);
+  const checkOutMinutes = hour * 60 + minute;
+  const endMinutes = parseTimeToMinutes(workEndTime, 17 * 60);
+
+  if (checkOutMinutes >= endMinutes + 30) {
+    return 'overtime';
+  }
+  return currentStatus || 'present';
+}
+
+export function isPunctualStatus(status?: string): boolean {
+  return status === 'present' || status === 'overtime';
+}
+
+export function getAttendanceStatusLabel(status?: string): string {
+  switch (status) {
+    case 'late':
+      return 'Terlambat';
+    case 'overtime':
+      return 'Tepat Waktu (Lembur)';
+    case 'early_leave':
+      return 'Pulang Cepat';
+    case 'present':
+    default:
+      return 'Tepat Waktu';
+  }
+}
+
+/**
+ * Sanitasi nilai sel CSV agar aman dibuka di Excel / Google Sheets (escape kutip ganda & baris baru).
+ */
+export function escapeCsvCell(val: string | number | boolean | null | undefined): string {
+  if (val === null || val === undefined) return '""';
+  if (typeof val === 'number') return String(val);
+  const str = String(val).replace(/\r?\n/g, ' ').trim();
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
 export function formatDateTimeID(isoString: string): string {
@@ -45,7 +220,10 @@ export function formatTimeID(isoString: string): string {
 
 export function formatDateID(isoString: string): string {
   try {
-    const date = new Date(isoString);
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(isoString.trim())
+      ? `${isoString.trim()}T12:00:00+07:00`
+      : isoString;
+    const date = new Date(normalized);
     return new Intl.DateTimeFormat('id-ID', {
       timeZone: 'Asia/Jakarta',
       weekday: 'long',
@@ -60,9 +238,8 @@ export function formatDateID(isoString: string): string {
 
 export function getDayNameID(dateStr: string): string {
   try {
-    const d = new Date(dateStr.includes('T') ? dateStr : `${dateStr}T12:00:00`);
-    const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-    return days[d.getDay()] || 'Senin';
+    const normalized = dateStr.includes('T') ? dateStr : `${dateStr}T12:00:00+07:00`;
+    return getWIBParts(normalized).dayNameID;
   } catch {
     return 'Senin';
   }

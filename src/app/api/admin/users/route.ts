@@ -1,28 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient as createSupabaseClient } from '@supabase/supabase-js';
+import {
+  createAdminSupabaseClient,
+  requireAdminUser,
+} from '@/lib/supabase/server';
 
-function getAdminClient() {
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const SUPER_ADMIN_EMAIL = 'felix@salim.bz';
 
-  if (!serviceRoleKey || !supabaseUrl) {
+function getRequiredAdminClient() {
+  const client = createAdminSupabaseClient();
+  if (!client) {
     throw new Error(
       'SUPABASE_SERVICE_ROLE_KEY belum dipasang di file .env.local. Buka Dashboard Supabase > Project Settings > API > Project API keys (service_role secret) untuk mengaktifkan fitur manajemen staff.'
     );
   }
-
-  return createSupabaseClient(supabaseUrl, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
+  return client;
 }
 
-// GET: Ambil daftar seluruh staff beserta statusnya
+// GET: Ambil daftar seluruh staff beserta statusnya (Khusus Admin)
 export async function GET() {
   try {
-    const supabaseAdmin = getAdminClient();
+    const auth = await requireAdminUser();
+    if (!auth.ok) return auth.response;
+
+    const supabaseAdmin = getRequiredAdminClient();
     const { data, error } = await supabaseAdmin
       .from('profiles')
       .select('*')
@@ -39,9 +39,12 @@ export async function GET() {
   }
 }
 
-// POST: Buat akun staff / mandor / admin baru
+// POST: Buat akun staff / mandor / admin baru (Khusus Admin)
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAdminUser();
+    if (!auth.ok) return auth.response;
+
     const body = await req.json();
     const { email, password, fullName, role, jobPosition, phoneNumber } = body;
 
@@ -59,16 +62,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabaseAdmin = getAdminClient();
+    const allowedRoles = ['staff', 'mandor', 'admin'];
+    const cleanRole = allowedRoles.includes(role) ? role : 'staff';
+    const cleanEmail = String(email).trim().toLowerCase();
+
+    const supabaseAdmin = getRequiredAdminClient();
 
     // 1. Buat User di Supabase Auth
     const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
-      email,
+      email: cleanEmail,
       password,
       email_confirm: true,
       user_metadata: {
-        full_name: fullName,
-        role: role || 'staff',
+        full_name: fullName.trim(),
+        role: cleanRole,
         job_position: jobPosition || 'Staff Proyek',
       },
     });
@@ -84,9 +91,9 @@ export async function POST(req: NextRequest) {
       .from('profiles')
       .upsert({
         id: userId,
-        email: email,
-        full_name: fullName,
-        role: role || 'staff',
+        email: cleanEmail,
+        full_name: fullName.trim(),
+        role: cleanRole,
         job_position: jobPosition || 'Staff Proyek',
         phone_number: phoneNumber || null,
         is_active: true,
@@ -110,9 +117,12 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// PATCH / PUT: Perbarui data profil staf, role, jabatan, status aktif/nonaktif, atau reset password
+// PATCH / PUT: Perbarui data profil staf, role, jabatan, status aktif/nonaktif, atau reset password (Khusus Admin)
 export async function PATCH(req: NextRequest) {
   try {
+    const auth = await requireAdminUser();
+    if (!auth.ok) return auth.response;
+
     const body = await req.json();
     const id = body.id || body.userId;
     const { fullName, role, jobPosition, phoneNumber, isActive, password } = body;
@@ -121,19 +131,25 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'ID staff wajib disertakan.' }, { status: 400 });
     }
 
-    const supabaseAdmin = getAdminClient();
+    const supabaseAdmin = getRequiredAdminClient();
 
-    // Pastikan akun utama admin felix@salim.bz tidak bisa dinonaktifkan atau diturunkan
+    // Pastikan akun utama admin felix@salim.bz tidak bisa dinonaktifkan atau diturunkan role-nya
     const { data: existingProfile } = await supabaseAdmin
       .from('profiles')
       .select('*')
       .eq('id', id)
       .maybeSingle();
 
-    if (existingProfile?.email?.toLowerCase() === 'felix@salim.bz') {
+    if (existingProfile?.email?.toLowerCase() === SUPER_ADMIN_EMAIL) {
       if (isActive === false) {
         return NextResponse.json(
           { error: 'Akun Super Admin utama tidak dapat dinonaktifkan.' },
+          { status: 400 }
+        );
+      }
+      if (role !== undefined && role !== 'admin') {
+        return NextResponse.json(
+          { error: 'Role Super Admin utama tidak dapat diturunkan.' },
           { status: 400 }
         );
       }
@@ -144,8 +160,10 @@ export async function PATCH(req: NextRequest) {
       updated_at: new Date().toISOString(),
     };
 
-    if (fullName !== undefined) updates.full_name = fullName;
-    if (role !== undefined) updates.role = role;
+    if (fullName !== undefined) updates.full_name = String(fullName).trim();
+    if (role !== undefined && ['staff', 'mandor', 'admin'].includes(role)) {
+      updates.role = role;
+    }
     if (jobPosition !== undefined) updates.job_position = jobPosition;
     if (phoneNumber !== undefined) updates.phone_number = phoneNumber || null;
     if (isActive !== undefined) updates.is_active = Boolean(isActive);
@@ -172,7 +190,7 @@ export async function PATCH(req: NextRequest) {
     if (fullName || role || jobPosition) {
       authUpdates.user_metadata = {
         full_name: fullName || existingProfile?.full_name,
-        role: role || existingProfile?.role,
+        role: updates.role || existingProfile?.role,
         job_position: jobPosition || existingProfile?.job_position,
       };
     }
@@ -199,9 +217,12 @@ export async function PATCH(req: NextRequest) {
 // Alias PUT ke PATCH agar support kedua HTTP method
 export const PUT = PATCH;
 
-// DELETE: Hapus akun staff secara permanen
+// DELETE: Hapus akun staff secara permanen (Khusus Admin)
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await requireAdminUser();
+    if (!auth.ok) return auth.response;
+
     const { searchParams } = new URL(req.url);
     let id = searchParams.get('id') || searchParams.get('userId');
 
@@ -218,7 +239,14 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Parameter id wajib ada.' }, { status: 400 });
     }
 
-    const supabaseAdmin = getAdminClient();
+    if (id === auth.context.userId) {
+      return NextResponse.json(
+        { error: 'Anda tidak dapat menghapus akun yang sedang Anda gunakan sendiri.' },
+        { status: 400 }
+      );
+    }
+
+    const supabaseAdmin = getRequiredAdminClient();
 
     const { data: existingProfile } = await supabaseAdmin
       .from('profiles')
@@ -226,7 +254,7 @@ export async function DELETE(req: NextRequest) {
       .eq('id', id)
       .maybeSingle();
 
-    if (existingProfile?.email?.toLowerCase() === 'felix@salim.bz') {
+    if (existingProfile?.email?.toLowerCase() === SUPER_ADMIN_EMAIL) {
       return NextResponse.json(
         { error: 'Akun Super Admin utama tidak dapat dihapus.' },
         { status: 400 }

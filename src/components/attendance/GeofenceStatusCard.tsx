@@ -9,6 +9,7 @@ interface GeofenceStatusCardProps {
   geoState: GeolocationState;
   siteName: string;
   allowedRadius: number;
+  maxAllowedAccuracy?: number;
   onRefreshGPS: () => void;
 }
 
@@ -16,6 +17,7 @@ export function GeofenceStatusCard({
   geoState,
   siteName,
   allowedRadius,
+  maxAllowedAccuracy = 100,
   onRefreshGPS,
 }: GeofenceStatusCardProps) {
   const { status, distanceToSite, accuracy, errorMessage } = geoState;
@@ -102,7 +104,12 @@ export function GeofenceStatusCard({
             {status === 'requesting' && (
               <span>Menunggu konfirmasi sinyal satelit GPS ponsel...</span>
             )}
-            {errorMessage && status !== 'in_range' && status !== 'out_of_range' && (
+            {status === 'low_accuracy' && accuracy !== null && (
+              <span>
+                Deviasi GPS saat ini <strong>±{Math.round(accuracy)}m</strong> (batas maksimal proyek ±{maxAllowedAccuracy}m). Silakan berdiri di area terbuka dan tekan tombol refresh GPS.
+              </span>
+            )}
+            {errorMessage && status !== 'in_range' && status !== 'out_of_range' && status !== 'low_accuracy' && (
               <span className="block text-red-500 font-mono mt-0.5">{errorMessage}</span>
             )}
           </p>

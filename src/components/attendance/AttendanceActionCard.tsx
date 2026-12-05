@@ -50,11 +50,13 @@ export function AttendanceActionCard({
     };
   }, []);
 
-  const { isWithinRadius, distanceToSite, latitude, longitude, accuracy } = geoState;
+  const { isWithinRadius, distanceToSite, latitude, longitude, accuracy, status: geoStatus } = geoState;
+  const requireSelfie = site.require_selfie !== false;
 
-  // Cek apakah tombol absensi diizinkan aktif
+  // Cek apakah tombol absensi diizinkan aktif (memperhitungkan radius & akurasi GPS)
   const isActionDisabled =
     !isWithinRadius ||
+    geoStatus === 'low_accuracy' ||
     latitude === null ||
     longitude === null ||
     isSubmitting ||
@@ -63,7 +65,11 @@ export function AttendanceActionCard({
   const handleStartAttendance = (type: 'check_in' | 'check_out') => {
     setActionType(type);
     setErrorMessage(null);
-    setShowCamera(true);
+    if (requireSelfie) {
+      setShowCamera(true);
+    } else {
+      void submitAttendancePayload(type, '');
+    }
   };
 
   const handlePhotoCaptured = (photoBase64: string) => {
@@ -71,8 +77,11 @@ export function AttendanceActionCard({
     setShowCamera(false);
   };
 
-  const handleSubmitAttendance = async () => {
-    if (!capturedPhoto || latitude === null || longitude === null) {
+  const submitAttendancePayload = async (
+    selectedAction: 'check_in' | 'check_out',
+    photoData: string
+  ) => {
+    if ((requireSelfie && !photoData) || latitude === null || longitude === null) {
       setErrorMessage('Harap ambil foto selfie terlebih dahulu dan pastikan GPS terkunci.');
       return;
     }
@@ -93,14 +102,14 @@ export function AttendanceActionCard({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          action: actionType,
+          action: selectedAction,
           userId: cleanUserId,
           siteId: cleanSiteId,
           latitude,
           longitude,
           accuracy,
           distanceMeters: distanceToSite,
-          photoBase64: capturedPhoto,
+          photoBase64: photoData,
           notes,
         }),
       });
@@ -127,6 +136,10 @@ export function AttendanceActionCard({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmitAttendance = async () => {
+    await submitAttendancePayload(actionType, capturedPhoto || '');
   };
 
   return (
@@ -282,10 +295,12 @@ export function AttendanceActionCard({
         </div>
       )}
 
-      {/* Petunjuk Geofencing jika tombol nonaktif */}
-      {isActionDisabled && !hasCheckedInToday && (
+      {/* Petunjuk Geofencing / Akurasi GPS jika tombol nonaktif */}
+      {isActionDisabled && !(hasCheckedInToday && hasCheckedOutToday) && (
         <p className="text-[11px] text-center text-slate-400 dark:text-slate-500 mt-3">
-          Tombol akan aktif otomatis saat GPS berada dalam radius lokasi proyek.
+          {geoStatus === 'low_accuracy'
+            ? `Menunggu sinyal GPS lebih tajam (maksimal deviasi ±${site.max_gps_accuracy || 100}m)...`
+            : 'Tombol akan aktif otomatis saat GPS berada dalam radius lokasi proyek.'}
         </p>
       )}
     </div>

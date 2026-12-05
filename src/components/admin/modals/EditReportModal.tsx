@@ -22,6 +22,7 @@ interface EditReportModalProps {
   onSubmitEdit: (data: {
     reportDate: string;
     workDayName: string;
+    workHours: string;
     zoneName: string;
     workCategory: string;
     workCompleted: string;
@@ -49,6 +50,9 @@ export function EditReportModal({
   const [reportDate, setReportDate] = useState<string>(initialDate);
   const [workDayName, setWorkDayName] = useState<string>(
     editingReport?.work_day_name || getDayNameID(initialDate)
+  );
+  const [workHours, setWorkHours] = useState<string>(
+    editingReport?.work_hours || 'Jam 08.00 sd 17.00 WIB'
   );
   const [zoneName, setZoneName] = useState<string>(editingReport?.zone_name || '');
   const [workCategory, setWorkCategory] = useState<string>(
@@ -81,6 +85,7 @@ export function EditReportModal({
       await onSubmitEdit({
         reportDate,
         workDayName,
+        workHours,
         zoneName,
         workCategory,
         workCompleted,
@@ -99,14 +104,17 @@ export function EditReportModal({
     }
   };
 
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
   const handleDelete = async () => {
     if (!deletingReport) return;
     setIsSubmitting(true);
+    setDeleteError(null);
     try {
       await onConfirmDelete(deletingReport);
       onCloseDelete();
     } catch (err: unknown) {
-      console.error(err);
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus laporan');
     } finally {
       setIsSubmitting(false);
     }
@@ -173,7 +181,7 @@ export function EditReportModal({
                 </p>
               </div>
 
-              {/* Zona & Kategori */}
+              {/* Zona, Waktu Kerja & Kategori */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-300 mb-1">Zona / Lokasi</label>
@@ -186,15 +194,26 @@ export function EditReportModal({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-300 mb-1">Kategori Pekerjaan</label>
+                  <label className="block font-medium text-slate-300 mb-1">Waktu Kerja</label>
                   <input
                     type="text"
-                    required
-                    value={workCategory}
-                    onChange={(e) => setWorkCategory(e.target.value)}
+                    value={workHours}
+                    onChange={(e) => setWorkHours(e.target.value)}
+                    placeholder="Jam 08.00 sd 17.00 WIB"
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-300 mb-1">Kategori Pekerjaan</label>
+                <input
+                  type="text"
+                  required
+                  value={workCategory}
+                  onChange={(e) => setWorkCategory(e.target.value.toUpperCase())}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white uppercase focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
               </div>
 
               {/* Uraian Pekerjaan Selesai */}
@@ -325,6 +344,12 @@ export function EditReportModal({
                 Anda yakin ingin menghapus laporan <strong className="text-white">{deletingReport.zone_name}</strong> tanggal <strong className="text-white">{formatDateID(deletingReport.report_date || deletingReport.created_at)}</strong>? Aksi ini permanen.
               </p>
             </div>
+            {deleteError && (
+              <div className="p-2.5 bg-rose-950/60 border border-rose-800 rounded-xl text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{deleteError}</span>
+              </div>
+            )}
             <div className="flex items-center justify-center gap-2 pt-2">
               <button
                 onClick={onCloseDelete}

@@ -10,6 +10,7 @@ import { DynamicSiteMap } from '@/components/map/DynamicSiteMap';
 import { DEFAULT_SITE } from '@/lib/mock-data';
 import { GeolocationState, ProjectSite, AttendanceRecord } from '@/types/attendance';
 import { isWithinGeofence, isGpsAccuracyAcceptable } from '@/lib/geo/haversine';
+import { getWIBDayBoundsISO } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { createClient } from '@/lib/supabase/client';
 import { Info, Loader2, AlertCircle } from 'lucide-react';
@@ -58,21 +59,21 @@ export default function HomePage() {
     }
   }, [user, isAuthLoading, router]);
 
-  // Ambil data absensi user hari ini dari Supabase
+  // Ambil data absensi user hari ini (berdasarkan kalender WIB) dari Supabase
   useEffect(() => {
     async function fetchTodayAttendance() {
       if (!user) return;
       const supabase = createClient();
       if (!supabase) return;
 
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
+      const { startISO, endISO } = getWIBDayBoundsISO();
 
       const { data, error } = await supabase
         .from('attendances')
         .select('*')
         .eq('user_id', user.id)
-        .gte('check_in_time', todayStart.toISOString())
+        .gte('check_in_time', startISO)
+        .lte('check_in_time', endISO)
         .order('check_in_time', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -85,7 +86,7 @@ export default function HomePage() {
     fetchTodayAttendance();
   }, [user]);
 
-  // Fungsi mengkalkulasi status geofence
+  // Fungsi mengkalkulasi status geofence & akurasi sesuai kebijakan site
   const updateGeoPosition = useCallback(
     (lat: number, lng: number, acc: number) => {
       const { isWithin, distanceMeters } = isWithinGeofence(
@@ -96,7 +97,8 @@ export default function HomePage() {
         site.radius_meters
       );
 
-      const isAccOk = isGpsAccuracyAcceptable(acc);
+      const maxAllowedAcc = site.max_gps_accuracy || 100;
+      const isAccOk = isGpsAccuracyAcceptable(acc, maxAllowedAcc);
 
       setGeoState({
         status: !isAccOk ? 'low_accuracy' : isWithin ? 'in_range' : 'out_of_range',
@@ -107,7 +109,7 @@ export default function HomePage() {
         isWithinRadius: isWithin,
       });
     },
-    [site.latitude, site.longitude, site.radius_meters]
+    [site.latitude, site.longitude, site.radius_meters, site.max_gps_accuracy]
   );
 
   // Start HTML5 Geolocation Watcher Asli dari HP/Perangkat
@@ -216,6 +218,7 @@ export default function HomePage() {
           geoState={geoState}
           siteName={site.name}
           allowedRadius={site.radius_meters}
+          maxAllowedAccuracy={site.max_gps_accuracy || 100}
           onRefreshGPS={handleRefreshGPS}
         />
 

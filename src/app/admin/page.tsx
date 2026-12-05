@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -14,9 +14,14 @@ import {
   WeatherCondition,
 } from '@/types/attendance';
 import {
+  escapeCsvCell,
   formatTimeID,
   formatDateID,
   generateWhatsAppReportText,
+  getAttendanceStatusLabel,
+  getWIBParts,
+  isPunctualStatus,
+  toWIBDateString,
 } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { createClient } from '@/lib/supabase/client';
@@ -113,16 +118,14 @@ function AdminDashboardInner() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      const today = new Date();
-      const y = today.getFullYear();
-      const m = String(today.getMonth() + 1).padStart(2, '0');
-      const d = String(today.getDate()).padStart(2, '0');
-      const formatted = `${y}-${m}-${d}`;
-      setReportDate(formatted);
-      setReportMonth(today.getMonth());
-      setReportYear(today.getFullYear());
-      setTodayStr(formatted);
-      setCurrentPrintDate(formatDateID(today.toISOString()));
+      const now = new Date();
+      const formattedWib = toWIBDateString(now);
+      const wibParts = getWIBParts(now);
+      setReportDate(formattedWib);
+      setReportMonth(wibParts.monthIndex);
+      setReportYear(wibParts.year);
+      setTodayStr(formattedWib);
+      setCurrentPrintDate(formatDateID(now.toISOString()));
     }, 0);
     return () => clearTimeout(timer);
   }, []);
@@ -185,8 +188,8 @@ function AdminDashboardInner() {
     }
   }, [user, isAuthLoading, router]);
 
-  // Load Data
-  const loadDashboardData = async () => {
+  // Load Dashboard Data secara paralel (Promise.all) tanpa duplikasi fungsi
+  const loadDashboardData = useCallback(async () => {
     if (!user || user.role !== 'admin') return;
     setIsLoading(true);
 
@@ -194,32 +197,53 @@ function AdminDashboardInner() {
       const supabase = createClient();
       if (!supabase) {
         setProfiles(MOCK_USERS);
+        setDailyReports(MOCK_DAILY_REPORTS);
         setIsLoading(false);
         return;
       }
 
-      // 1. Ambil Profiles
-      const { data: profilesData } = await supabase.from('profiles').select('*').order('created_at', { ascending: false });
+      const [profilesRes, siteRes, attendancesRes, reportsJson] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('project_sites')
+          .select('*')
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('attendances')
+          .select('*')
+          .order('check_in_time', { ascending: false })
+          .limit(1000),
+        fetch('/api/reports?limit=200')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      const profilesData = profilesRes.data;
       if (profilesData && profilesData.length > 0) {
         setProfiles(profilesData);
       } else {
         setProfiles(MOCK_USERS);
       }
 
-      // 2. Ambil Site
-      const { data: siteData } = await supabase.from('project_sites').select('*').eq('id', DEFAULT_SITE.id).maybeSingle();
+      const siteData = siteRes.data;
       if (siteData) {
         setSite({ ...DEFAULT_SITE, ...siteData });
         setSiteForm((prev) => ({
           ...prev,
           name: siteData.name || prev.name,
           address: siteData.address || prev.address,
-          latitude: siteData.latitude || prev.latitude,
-          longitude: siteData.longitude || prev.longitude,
+          latitude: siteData.latitude ?? prev.latitude,
+          longitude: siteData.longitude ?? prev.longitude,
           radius_meters: siteData.radius_meters || prev.radius_meters,
           work_start_time: siteData.work_start_time || prev.work_start_time,
           work_end_time: siteData.work_end_time || prev.work_end_time,
-          late_tolerance_minutes: siteData.late_tolerance_minutes || prev.late_tolerance_minutes,
+          late_tolerance_minutes: siteData.late_tolerance_minutes ?? prev.late_tolerance_minutes,
           work_days: siteData.work_days || prev.work_days,
           require_selfie: siteData.require_selfie ?? prev.require_selfie,
           max_gps_accuracy: siteData.max_gps_accuracy || prev.max_gps_accuracy,
@@ -229,133 +253,41 @@ function AdminDashboardInner() {
         }));
       }
 
-      // 3. Ambil Attendances
-      const { data: attendancesData } = await supabase.from('attendances').select('*').order('check_in_time', { ascending: false });
+      const attendancesData = attendancesRes.data;
       if (attendancesData) {
-        const enriched = attendancesData.map((att: AttendanceRecord) => {
-          const matchedUser = (profilesData || MOCK_USERS).find((p) => p.id === att.user_id);
-          return {
-            ...att,
-            user: matchedUser || {
+        const profileMap = new Map(
+          (profilesData || MOCK_USERS).map((p: UserProfile) => [p.id, p])
+        );
+        const enriched = attendancesData.map((att: AttendanceRecord) => ({
+          ...att,
+          user:
+            profileMap.get(att.user_id) ||
+            ({
               full_name: 'Staff Lapangan',
               job_position: 'Pekerja Proyek',
-            },
-          };
-        });
+            } as UserProfile),
+        }));
         setAttendances(enriched);
       }
 
-      // 4. Ambil Laporan Harian Proyek (Site Diary)
-      try {
-        const reportsRes = await fetch('/api/reports');
-        const reportsJson = await reportsRes.json();
-        if (reportsJson.data && Array.isArray(reportsJson.data)) {
-          setDailyReports(reportsJson.data);
-        } else {
-          setDailyReports(MOCK_DAILY_REPORTS);
-        }
-      } catch {
-        setDailyReports(MOCK_DAILY_REPORTS);
+      if (reportsJson?.data && Array.isArray(reportsJson.data)) {
+        setDailyReports(reportsJson.data);
       }
     } catch (err) {
       console.warn('Error loading dashboard data:', err);
     } finally {
       setIsLoading(false);
     }
-  };
-
-  useEffect(() => {
-    let isCancelled = false;
-    async function initAdminData() {
-      if (!user || user.role !== 'admin') return;
-      try {
-        const supabase = createClient();
-        if (!supabase) {
-          if (!isCancelled) {
-            setProfiles(MOCK_USERS);
-            setIsLoading(false);
-          }
-          return;
-        }
-
-        // 1. Ambil Profiles
-        const { data: profilesData } = await supabase.from('profiles').select('*').order('created_at', { ascending: false });
-        if (isCancelled) return;
-        if (profilesData && profilesData.length > 0) {
-          setProfiles(profilesData);
-        } else {
-          setProfiles(MOCK_USERS);
-        }
-
-        // 2. Ambil Site
-        const { data: siteData } = await supabase.from('project_sites').select('*').eq('is_active', true).order('created_at', { ascending: false }).limit(1).maybeSingle();
-        if (isCancelled) return;
-        if (siteData) {
-          setSite(siteData);
-          setSiteForm((prev) => ({
-            ...prev,
-            name: siteData.name || prev.name,
-            address: siteData.address || prev.address,
-            latitude: siteData.latitude || prev.latitude,
-            longitude: siteData.longitude || prev.longitude,
-            radius_meters: siteData.radius_meters || prev.radius_meters,
-            work_start_time: siteData.work_start_time || prev.work_start_time,
-            work_end_time: siteData.work_end_time || prev.work_end_time,
-            late_tolerance_minutes: siteData.late_tolerance_minutes || prev.late_tolerance_minutes,
-            work_days: siteData.work_days || prev.work_days,
-            require_selfie: siteData.require_selfie ?? prev.require_selfie,
-            max_gps_accuracy: siteData.max_gps_accuracy || prev.max_gps_accuracy,
-            allow_overtime: siteData.allow_overtime ?? prev.allow_overtime,
-            emergency_contact: siteData.emergency_contact || prev.emergency_contact,
-            announcement: siteData.announcement || prev.announcement,
-          }));
-        }
-
-        // 3. Ambil Attendances
-        const { data: attendancesData } = await supabase.from('attendances').select('*').order('check_in_time', { ascending: false });
-        if (isCancelled) return;
-        if (attendancesData) {
-          const enriched = attendancesData.map((att: AttendanceRecord) => {
-            const matchedUser = (profilesData || MOCK_USERS).find((p) => p.id === att.user_id);
-            return {
-              ...att,
-              user: matchedUser || {
-                full_name: 'Staff Lapangan',
-                job_position: 'Pekerja Proyek',
-              },
-            };
-          });
-          setAttendances(enriched);
-        }
-
-        // 4. Ambil Laporan Harian Proyek (Site Diary)
-        try {
-          const reportsRes = await fetch('/api/reports');
-          const reportsJson = await reportsRes.json();
-          if (isCancelled) return;
-          if (reportsJson.data && Array.isArray(reportsJson.data)) {
-            setDailyReports(reportsJson.data);
-          } else {
-            setDailyReports(MOCK_DAILY_REPORTS);
-          }
-        } catch {
-          if (!isCancelled) setDailyReports(MOCK_DAILY_REPORTS);
-        }
-      } catch (err) {
-        console.warn('Error loading dashboard data:', err);
-      } finally {
-        if (!isCancelled) {
-          setIsLoading(false);
-        }
-      }
-    }
-    void initAdminData();
-    return () => {
-      isCancelled = true;
-    };
   }, [user]);
 
-  // Save Settings Helper
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadDashboardData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadDashboardData]);
+
+  // Save Settings Helper (melalui API server terproteksi dengan validasi error nyata)
   const handleSaveSettings = async (sectionName: string, payload: Partial<SiteFormData>) => {
     setIsSaving(true);
     setSaveNotification(null);
@@ -364,24 +296,28 @@ function AdminDashboardInner() {
     setSiteForm(merged);
 
     try {
-      const supabase = createClient();
-      if (supabase) {
-        await supabase.from('project_sites').upsert({
-          id: DEFAULT_SITE.id,
+      const res = await fetch('/api/admin/site', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: site.id || DEFAULT_SITE.id,
           ...merged,
-          is_active: true,
-          updated_at: new Date().toISOString(),
-        });
+        }),
+      });
+
+      const resJson = await res.json();
+      if (!res.ok) {
+        throw new Error(resJson.error || 'Gagal menyimpan pengaturan proyek');
       }
 
-      setSite((prev) => ({ ...prev, ...merged }));
+      setSite((prev) => ({ ...prev, ...(resJson.data || merged) }));
       setSaveNotification(`Pengaturan ${sectionName} berhasil disimpan ke sistem Yayasan Guang Ji!`);
       setTimeout(() => setSaveNotification(null), 4000);
     } catch (err) {
-      console.warn('Gagal menyimpan ke Supabase, menyimpan lokal:', err);
-      setSite((prev) => ({ ...prev, ...merged }));
-      setSaveNotification(`Pengaturan ${sectionName} tersimpan (Mode Sinkronisasi Lokal).`);
-      setTimeout(() => setSaveNotification(null), 4000);
+      console.warn('Gagal menyimpan ke server:', err);
+      const errMsg = err instanceof Error ? err.message : 'Gagal menyimpan ke database';
+      setSaveNotification(`Gagal menyimpan pengaturan ${sectionName}: ${errMsg}`);
+      setTimeout(() => setSaveNotification(null), 5000);
     } finally {
       setIsSaving(false);
     }
@@ -514,6 +450,7 @@ function AdminDashboardInner() {
   const handleUpdateReport = async (data: {
     reportDate: string;
     workDayName: string;
+    workHours: string;
     zoneName: string;
     workCategory: string;
     workCompleted: string;
@@ -530,9 +467,9 @@ function AdminDashboardInner() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: editingReport.id,
-        adminUserId: user.id,
         reportDate: data.reportDate,
         workDayName: data.workDayName,
+        workHours: data.workHours,
         zoneName: data.zoneName.trim(),
         workCategory: data.workCategory,
         workCompleted: data.workCompleted.trim(),
@@ -591,16 +528,16 @@ function AdminDashboardInner() {
       if (!matchQuery) return false;
 
       // Status filter
-      if (statusFilter === 'present' && item.status !== 'present') return false;
+      if (statusFilter === 'present' && !isPunctualStatus(item.status)) return false;
       if (statusFilter === 'late' && item.status !== 'late') return false;
 
-      // Date filter
+      // Date filter (akurat zona waktu WIB)
       if (dateFilter !== 'all') {
         if (dateFilter === 'today') {
-          if (!todayStr || !item.check_in_time.startsWith(todayStr)) return false;
+          if (!todayStr || toWIBDateString(item.check_in_time) !== todayStr) return false;
         } else if (dateFilter === '7days') {
           const itemTime = new Date(item.check_in_time).getTime();
-          const nowMs = todayStr ? new Date(`${todayStr}T23:59:59`).getTime() : 0;
+          const nowMs = todayStr ? new Date(`${todayStr}T23:59:59+07:00`).getTime() : 0;
           if (nowMs && nowMs - itemTime > 7 * 86400000) return false;
         }
       }
@@ -609,18 +546,23 @@ function AdminDashboardInner() {
     });
   }, [attendances, searchQuery, statusFilter, dateFilter, todayStr]);
 
-  // Helper CSV Downloader
-  const downloadCsv = (filename: string, headers: string[], rows: (string | number)[][]) => {
-    const csvContent =
-      'data:text/csv;charset=utf-8,\uFEFF' +
-      [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+  // Helper CSV Downloader berbasis Blob + UTF-8 BOM (aman terhadap karakter '#', koma, kutip, dan file besar)
+  const downloadCsv = (filename: string, headers: string[], rows: (string | number | null | undefined)[][]) => {
+    const csvLines = [
+      headers.map((h) => escapeCsvCell(h)).join(','),
+      ...rows.map((row) => row.map((cell) => escapeCsvCell(cell)).join(',')),
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', filename);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Export CSV Log Absensi
@@ -646,40 +588,31 @@ function AdminDashboardInner() {
       formatDateID(item.check_in_time),
       formatTimeID(item.check_in_time),
       Math.round(item.check_in_distance_meters),
-      `"${item.check_in_photo_url || '-'}"`,
+      item.check_in_photo_url || '-',
       item.check_out_time ? formatTimeID(item.check_out_time) : '-',
-      `"${item.check_out_photo_url || '-'}"`,
-      item.status === 'present' ? 'Tepat Waktu' : item.status === 'late' ? 'Terlambat' : item.status,
-      `"${item.notes || '-'}"`,
+      item.check_out_photo_url || '-',
+      getAttendanceStatusLabel(item.status),
+      item.notes || '-',
     ]);
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute(
-      'download',
-      `Rekap_Absensi_Guang_Ming_${new Date().toISOString().slice(0, 10)}.csv`
+    downloadCsv(
+      `Rekap_Absensi_Guang_Ming_${todayStr || toWIBDateString(new Date())}.csv`,
+      headers,
+      rows
     );
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
   };
 
-  // Metrics Calculations
+  // Metrics Calculations (Akurat Kalender WIB)
   const metrics = useMemo(() => {
     const total = profiles.length;
     const activeStaff = profiles.filter((p) => p.is_active !== false).length;
 
     const todayList = todayStr
-      ? attendances.filter((a) => a.check_in_time.startsWith(todayStr))
+      ? attendances.filter((a) => toWIBDateString(a.check_in_time) === todayStr)
       : [];
     const presentToday = todayList.length;
     const lateToday = todayList.filter((a) => a.status === 'late').length;
-    const onTimeToday = todayList.filter((a) => a.status === 'present').length;
+    const onTimeToday = todayList.filter((a) => isPunctualStatus(a.status)).length;
     const attendanceRate = total > 0 ? Math.round((presentToday / total) * 100) : 0;
 
     const avgDist =
@@ -701,13 +634,12 @@ function AdminDashboardInner() {
     };
   }, [profiles, attendances, todayStr]);
 
-  // 1. Calculations - Daily Report
+  // 1. Calculations - Daily Report (Akurat Kalender WIB)
   const dailyAttendanceMap = useMemo(() => {
     const map = new Map<string, AttendanceRecord>();
     attendances.forEach((att) => {
-      const attDate = new Date(att.check_in_time);
-      const localDateStr = `${attDate.getFullYear()}-${String(attDate.getMonth() + 1).padStart(2, '0')}-${String(attDate.getDate()).padStart(2, '0')}`;
-      if (localDateStr === reportDate) {
+      const wibDateStr = toWIBDateString(att.check_in_time);
+      if (wibDateStr === reportDate) {
         if (!map.has(att.user_id)) {
           map.set(att.user_id, att);
         }
@@ -722,7 +654,7 @@ function AdminDashboardInner() {
       return {
         profile: p,
         attendance: att || undefined,
-        status: (att ? att.status : 'absent') as 'present' | 'late' | 'absent',
+        status: (att ? att.status : 'absent') as AttendanceRecord['status'] | 'absent',
       };
     });
   }, [profiles, dailyAttendanceMap]);
@@ -775,41 +707,37 @@ function AdminDashboardInner() {
     ];
     const rows = dailyStaffRows.map((row, idx) => {
       const att = row.attendance;
-      const statusText = !att
-        ? 'Belum Presensi'
-        : att.status === 'present'
-        ? 'Tepat Waktu'
-        : 'Terlambat';
+      const statusText = !att ? 'Belum Presensi' : getAttendanceStatusLabel(att.status);
       return [
         idx + 1,
-        `"${row.profile.full_name}"`,
-        `"${row.profile.job_position || '-'}"`,
-        `"${row.profile.email || '-'}"`,
+        row.profile.full_name,
+        row.profile.job_position || '-',
+        row.profile.email || '-',
         reportDate,
-        `"${statusText}"`,
+        statusText,
         att?.check_in_time ? formatTimeID(att.check_in_time) : '-',
         att?.check_in_distance_meters ? Math.round(att.check_in_distance_meters) : '-',
-        `"${att?.check_in_photo_url || '-'}"`,
+        att?.check_in_photo_url || '-',
         att?.check_out_time ? formatTimeID(att.check_out_time) : '-',
-        `"${att?.check_out_photo_url || '-'}"`,
+        att?.check_out_photo_url || '-',
         att ? formatDuration(att.check_in_time, att.check_out_time) : '-',
-        `"${att?.notes || '-'}"`,
+        att?.notes || '-',
       ];
     });
     downloadCsv(`Laporan_Harian_GuangJi_${reportDate}.csv`, headers, rows);
   };
 
-  // 2. Calculations - Monthly Report
+  // 2. Calculations - Monthly Report (Akurat Kalender WIB)
   const monthlyStaffSummary = useMemo(() => {
     return profiles.map((staff) => {
       const staffAtts = attendances.filter((att) => {
         if (att.user_id !== staff.id) return false;
-        const d = new Date(att.check_in_time);
-        return d.getMonth() === reportMonth && d.getFullYear() === reportYear;
+        const wib = getWIBParts(att.check_in_time);
+        return wib.monthIndex === reportMonth && wib.year === reportYear;
       });
 
       const totalDays = staffAtts.length;
-      const onTimeDays = staffAtts.filter((a) => a.status === 'present').length;
+      const onTimeDays = staffAtts.filter((a) => isPunctualStatus(a.status)).length;
       const lateDays = staffAtts.filter((a) => a.status === 'late').length;
 
       let totalMinutes = 0;
@@ -821,8 +749,8 @@ function AdminDashboardInner() {
           const end = new Date(a.check_out_time).getTime();
           totalMinutes += Math.max(0, Math.floor((end - start) / 60000));
         }
-        const d = new Date(a.check_in_time);
-        checkInMinutesSum += d.getHours() * 60 + d.getMinutes();
+        const wib = getWIBParts(a.check_in_time);
+        checkInMinutesSum += wib.hour * 60 + wib.minute;
       });
 
       const avgCheckInMin = totalDays > 0 ? Math.round(checkInMinutesSum / totalDays) : null;
@@ -883,17 +811,17 @@ function AdminDashboardInner() {
     ];
     const rows = monthlyStaffSummary.map((item, idx) => [
       idx + 1,
-      `"${item.staff.full_name}"`,
-      `"${item.staff.job_position || '-'}"`,
-      `"${item.staff.email || '-'}"`,
+      item.staff.full_name,
+      item.staff.job_position || '-',
+      item.staff.email || '-',
       monthName,
       reportYear,
       item.totalDays,
       item.onTimeDays,
       item.lateDays,
-      `"${item.durationStr}"`,
-      `"${item.avgCheckInStr}"`,
-      `"${item.attendanceRate}%"`,
+      item.durationStr,
+      item.avgCheckInStr,
+      `${item.attendanceRate}%`,
     ]);
     downloadCsv(`Rekap_Bulanan_GuangJi_${monthName}_${reportYear}.csv`, headers, rows);
   };
@@ -910,7 +838,7 @@ function AdminDashboardInner() {
 
   const staffStats = useMemo(() => {
     const total = selectedStaffRecords.length;
-    const onTime = selectedStaffRecords.filter((a) => a.status === 'present').length;
+    const onTime = selectedStaffRecords.filter((a) => isPunctualStatus(a.status)).length;
     const late = selectedStaffRecords.filter((a) => a.status === 'late').length;
 
     let totalMinutes = 0;
@@ -951,23 +879,20 @@ function AdminDashboardInner() {
       'Status Kehadiran',
       'Catatan',
     ];
-    const rows = selectedStaffRecords.map((att, idx) => {
-      const statusText = att.status === 'present' ? 'Tepat Waktu' : 'Terlambat';
-      return [
-        idx + 1,
-        `"${selectedStaffProfile.full_name}"`,
-        `"${selectedStaffProfile.job_position || '-'}"`,
-        formatDateID(att.check_in_time),
-        formatTimeID(att.check_in_time),
-        Math.round(att.check_in_distance_meters),
-        `"${att.check_in_photo_url || '-'}"`,
-        att.check_out_time ? formatTimeID(att.check_out_time) : '-',
-        `"${att.check_out_photo_url || '-'}"`,
-        formatDuration(att.check_in_time, att.check_out_time),
-        `"${statusText}"`,
-        `"${att.notes || '-'}"`,
-      ];
-    });
+    const rows = selectedStaffRecords.map((att, idx) => [
+      idx + 1,
+      selectedStaffProfile.full_name,
+      selectedStaffProfile.job_position || '-',
+      formatDateID(att.check_in_time),
+      formatTimeID(att.check_in_time),
+      Math.round(att.check_in_distance_meters),
+      att.check_in_photo_url || '-',
+      att.check_out_time ? formatTimeID(att.check_out_time) : '-',
+      att.check_out_photo_url || '-',
+      formatDuration(att.check_in_time, att.check_out_time),
+      getAttendanceStatusLabel(att.status),
+      att.notes || '-',
+    ]);
     const safeName = selectedStaffProfile.full_name.replace(/[^a-zA-Z0-9]/g, '_');
     downloadCsv(`Rekap_Staff_${safeName}_${reportYear}.csv`, headers, rows);
   };
@@ -979,7 +904,9 @@ function AdminDashboardInner() {
   // Site Diary Filtering & Correlation Calculations
   const reportsToday = useMemo(() => {
     return dailyReports.filter(
-      (r) => r.report_date === todayStr || (r.created_at && r.created_at.startsWith(todayStr))
+      (r) =>
+        r.report_date === todayStr ||
+        (r.created_at && toWIBDateString(r.created_at) === todayStr)
     );
   }, [dailyReports, todayStr]);
 
@@ -1005,7 +932,8 @@ function AdminDashboardInner() {
     return dailyReports.filter((rep) => {
       if (siteReportDateFilter === 'today') {
         const isToday =
-          rep.report_date === todayStr || (rep.created_at && rep.created_at.startsWith(todayStr));
+          rep.report_date === todayStr ||
+          (rep.created_at && toWIBDateString(rep.created_at) === todayStr);
         if (!isToday) return false;
       }
       if (reportZoneFilter !== 'all' && rep.zone_name !== reportZoneFilter) {
@@ -1050,16 +978,16 @@ function AdminDashboardInner() {
       idx + 1,
       rep.report_date,
       formatTimeID(rep.created_at),
-      `"${rep.reporter?.full_name || '-'}"`,
-      `"${rep.reporter?.job_position || '-'}"`,
-      `"${rep.zone_name}"`,
-      `"${rep.weather_condition}"`,
+      rep.reporter?.full_name || '-',
+      rep.reporter?.job_position || '-',
+      rep.zone_name,
+      rep.weather_condition,
       rep.worker_headcount || 0,
-      `"${rep.work_completed.replace(/"/g, '""')}"`,
-      `"${(rep.work_planned_tomorrow || '-').replace(/"/g, '""')}"`,
-      `"${(rep.obstacles || '-').replace(/"/g, '""')}"`,
-      `"${rep.latitude}, ${rep.longitude}"`,
-      `"${rep.photo_url}"`,
+      rep.work_completed,
+      rep.work_planned_tomorrow || '-',
+      rep.obstacles || '-',
+      `${rep.latitude}, ${rep.longitude}`,
+      rep.photo_url,
     ]);
     downloadCsv(`Site_Diary_GuangJi_${todayStr}.csv`, headers, rows);
   };
@@ -1158,10 +1086,7 @@ function AdminDashboardInner() {
             return (
               <button
                 key={item.id}
-                onClick={() => {
-                  setActiveTab(item.id);
-                  router.push(`/admin?tab=${item.id}`);
-                }}
+                onClick={() => setActiveTab(item.id)}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                   isActive
                     ? 'bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-transparent text-amber-300 border-l-4 border-amber-500 font-bold shadow-xs'
@@ -1270,10 +1195,7 @@ function AdminDashboardInner() {
             return (
               <button
                 key={item.id}
-                onClick={() => {
-                  setActiveTab(item.id);
-                  router.push(`/admin?tab=${item.id}`);
-                }}
+                onClick={() => setActiveTab(item.id)}
                 className={`shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
                   isActive
                     ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'

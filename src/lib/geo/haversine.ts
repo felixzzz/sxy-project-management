@@ -79,10 +79,14 @@ export function formatCoordinates(lat: number, lng: number): string {
 }
 
 /**
- * Validasi akurasi GPS: jika deviasi GPS terlalu besar (> 100m), biasanya sinyal buruk
- * atau menggunakan Cell-Tower triangulation yang tidak akurat untuk absensi proyek.
+ * Validasi akurasi GPS: jika deviasi GPS melebihi batas kebijakan site (mis. > 50m / 100m),
+ * sinyal dianggap kurang presisi (mis. Cell-Tower triangulation) untuk absensi proyek.
  */
-export function isGpsAccuracyAcceptable(accuracyMeters: number | null): boolean {
-  if (accuracyMeters === null) return true;
-  return accuracyMeters <= 100; // Toleransi deviasi maksimal 100m
+export function isGpsAccuracyAcceptable(
+  accuracyMeters: number | null | undefined,
+  maxAllowedMeters: number = 100
+): boolean {
+  if (accuracyMeters === null || accuracyMeters === undefined) return true;
+  const threshold = Number(maxAllowedMeters) > 0 ? Number(maxAllowedMeters) : 100;
+  return accuracyMeters <= threshold;
 }

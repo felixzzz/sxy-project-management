@@ -10,7 +10,7 @@ import {
   Download,
 } from 'lucide-react';
 import { AttendanceRecord } from '@/types/attendance';
-import { formatDateID, formatTimeID } from '@/lib/utils';
+import { formatDateID, formatTimeID, getAttendanceStatusLabel, isPunctualStatus } from '@/lib/utils';
 import { SelectedPhotoData } from '../modals/PhotoLightboxModal';
 
 interface AdminAttendanceTabProps {
@@ -299,11 +299,11 @@ export function AdminAttendanceTab({
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        item.status === 'present'
+                        isPunctualStatus(item.status)
                           ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
                           : 'bg-amber-950 text-amber-400 border border-amber-800'
                       }`}>
-                        {item.status === 'present' ? 'Tepat Waktu' : 'Terlambat'}
+                        {getAttendanceStatusLabel(item.status)}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-slate-400 max-w-[160px] truncate">

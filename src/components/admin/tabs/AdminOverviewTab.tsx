@@ -16,7 +16,7 @@ import {
   Phone,
 } from 'lucide-react';
 import { AttendanceRecord, DailySiteReport, ProjectSite } from '@/types/attendance';
-import { formatTimeID } from '@/lib/utils';
+import { formatTimeID, getAttendanceStatusLabel, isPunctualStatus } from '@/lib/utils';
 import { DynamicSiteMap } from '@/components/map/DynamicSiteMap';
 import { SelectedPhotoData } from '../modals/PhotoLightboxModal';
 
@@ -283,11 +283,11 @@ export function AdminOverviewTab({
 
                   <div className="text-right shrink-0">
                     <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                      item.status === 'present'
+                      isPunctualStatus(item.status)
                         ? 'bg-emerald-950/80 text-emerald-400 border border-emerald-800/60'
                         : 'bg-amber-950/80 text-amber-400 border border-amber-800/60'
                     }`}>
-                      {item.status === 'present' ? 'Tepat Waktu' : 'Terlambat'}
+                      {getAttendanceStatusLabel(item.status)}
                     </span>
                     {item.notes && (
                       <p className="text-[10px] text-slate-400 max-w-[120px] truncate mt-1 italic">

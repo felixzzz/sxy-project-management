@@ -119,7 +119,7 @@ BEGIN
     full_name = EXCLUDED.full_name;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -162,65 +162,137 @@ INSERT INTO storage.buckets (id, name, public)
 VALUES ('attendance-photos', 'attendance-photos', true)
 ON CONFLICT (id) DO NOTHING;
 
--- 7. ENABLE ROW LEVEL SECURITY (RLS)
+-- 7. ENABLE ROW LEVEL SECURITY (RLS) & HELPER FUNCTION OTORISASI ADMIN
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.project_sites ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendances ENABLE ROW LEVEL SECURITY;
 
--- 8. POLICIES (Idempotent: Drop dulu jika ada, lalu Create)
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS BOOLEAN
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+STABLE
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles
+    WHERE id = auth.uid()
+      AND role = 'admin'
+      AND is_active = true
+  )
+  OR LOWER(COALESCE(auth.jwt() ->> 'email', '')) = 'felix@salim.bz';
+$$;
+
+-- 8. POLICIES (Idempotent: Drop policy lama & baru, lalu Create dengan Least-Privilege)
 -- Profiles Policies
 DROP POLICY IF EXISTS "Profiles readable by public" ON public.profiles;
-CREATE POLICY "Profiles readable by public"
+DROP POLICY IF EXISTS "Profiles editable by public" ON public.profiles;
+DROP POLICY IF EXISTS "Profiles readable by authenticated" ON public.profiles;
+DROP POLICY IF EXISTS "Profiles insertable by self or admin" ON public.profiles;
+DROP POLICY IF EXISTS "Profiles updatable by self or admin" ON public.profiles;
+DROP POLICY IF EXISTS "Profiles deletable by admin" ON public.profiles;
+
+CREATE POLICY "Profiles readable by authenticated"
   ON public.profiles FOR SELECT
-  TO public
+  TO authenticated
   USING (true);
 
-DROP POLICY IF EXISTS "Profiles editable by public" ON public.profiles;
-CREATE POLICY "Profiles editable by public"
-  ON public.profiles FOR ALL
-  TO public
-  USING (true);
+CREATE POLICY "Profiles insertable by self or admin"
+  ON public.profiles FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.is_admin()
+    OR (auth.uid() = id AND role = 'staff')
+  );
+
+CREATE POLICY "Profiles updatable by self or admin"
+  ON public.profiles FOR UPDATE
+  TO authenticated
+  USING (public.is_admin() OR auth.uid() = id)
+  WITH CHECK (
+    public.is_admin()
+    OR (
+      auth.uid() = id
+      AND role = (SELECT p.role FROM public.profiles p WHERE p.id = auth.uid())
+      AND is_active = (SELECT p.is_active FROM public.profiles p WHERE p.id = auth.uid())
+    )
+  );
+
+CREATE POLICY "Profiles deletable by admin"
+  ON public.profiles FOR DELETE
+  TO authenticated
+  USING (public.is_admin());
 
 -- Project Sites Policies
 DROP POLICY IF EXISTS "Project sites readable by public" ON public.project_sites;
-CREATE POLICY "Project sites readable by public"
+DROP POLICY IF EXISTS "Project sites editable by public" ON public.project_sites;
+DROP POLICY IF EXISTS "Project sites readable by authenticated" ON public.project_sites;
+DROP POLICY IF EXISTS "Project sites editable by admin" ON public.project_sites;
+
+CREATE POLICY "Project sites readable by authenticated"
   ON public.project_sites FOR SELECT
-  TO public
+  TO authenticated
   USING (true);
 
-DROP POLICY IF EXISTS "Project sites editable by public" ON public.project_sites;
-CREATE POLICY "Project sites editable by public"
+CREATE POLICY "Project sites editable by admin"
   ON public.project_sites FOR ALL
-  TO public
-  USING (true);
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
 
 -- Attendances Policies
 DROP POLICY IF EXISTS "Allow insert attendances" ON public.attendances;
-CREATE POLICY "Allow insert attendances"
-  ON public.attendances FOR INSERT
-  TO public
-  WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Allow select attendances" ON public.attendances;
+DROP POLICY IF EXISTS "Allow update attendances" ON public.attendances;
+DROP POLICY IF EXISTS "Allow delete attendances" ON public.attendances;
+
 CREATE POLICY "Allow select attendances"
   ON public.attendances FOR SELECT
-  TO public
-  USING (true);
+  TO authenticated
+  USING (auth.uid() = user_id OR public.is_admin());
 
-DROP POLICY IF EXISTS "Allow update attendances" ON public.attendances;
+CREATE POLICY "Allow insert attendances"
+  ON public.attendances FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = user_id OR public.is_admin());
+
 CREATE POLICY "Allow update attendances"
   ON public.attendances FOR UPDATE
-  TO public
-  USING (true);
+  TO authenticated
+  USING (auth.uid() = user_id OR public.is_admin())
+  WITH CHECK (auth.uid() = user_id OR public.is_admin());
 
--- Storage Policies
+CREATE POLICY "Allow delete attendances"
+  ON public.attendances FOR DELETE
+  TO authenticated
+  USING (public.is_admin());
+
+-- Storage Policies (Attendance Photos - INSERT + UPDATE untuk upsert + SELECT)
 DROP POLICY IF EXISTS "Allow upload attendance photos" ON storage.objects;
+DROP POLICY IF EXISTS "Allow update attendance photos" ON storage.objects;
+DROP POLICY IF EXISTS "Allow select attendance photos" ON storage.objects;
+
 CREATE POLICY "Allow upload attendance photos"
   ON storage.objects FOR INSERT
-  TO public
-  WITH CHECK (bucket_id = 'attendance-photos');
+  TO authenticated
+  WITH CHECK (
+    bucket_id = 'attendance-photos'
+    AND ((storage.foldername(name))[1] = auth.uid()::text OR public.is_admin())
+  );
 
-DROP POLICY IF EXISTS "Allow select attendance photos" ON storage.objects;
+CREATE POLICY "Allow update attendance photos"
+  ON storage.objects FOR UPDATE
+  TO authenticated
+  USING (
+    bucket_id = 'attendance-photos'
+    AND ((storage.foldername(name))[1] = auth.uid()::text OR public.is_admin())
+  )
+  WITH CHECK (
+    bucket_id = 'attendance-photos'
+    AND ((storage.foldername(name))[1] = auth.uid()::text OR public.is_admin())
+  );
+
 CREATE POLICY "Allow select attendance photos"
   ON storage.objects FOR SELECT
   TO public
@@ -313,41 +385,67 @@ ALTER TABLE public.project_zones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.daily_site_reports ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Project zones readable by public" ON public.project_zones;
-CREATE POLICY "Project zones readable by public"
+DROP POLICY IF EXISTS "Project zones readable by authenticated" ON public.project_zones;
+DROP POLICY IF EXISTS "Project zones editable by admin" ON public.project_zones;
+
+CREATE POLICY "Project zones readable by authenticated"
   ON public.project_zones FOR SELECT
-  TO public
+  TO authenticated
   USING (true);
+
+CREATE POLICY "Project zones editable by admin"
+  ON public.project_zones FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
 
 DROP POLICY IF EXISTS "Allow select daily reports" ON public.daily_site_reports;
 CREATE POLICY "Allow select daily reports"
   ON public.daily_site_reports FOR SELECT
-  TO public
+  TO authenticated
   USING (true);
 
 DROP POLICY IF EXISTS "Allow insert daily reports" ON public.daily_site_reports;
 CREATE POLICY "Allow insert daily reports"
   ON public.daily_site_reports FOR INSERT
-  TO public
-  WITH CHECK (true);
+  TO authenticated
+  WITH CHECK (auth.uid() = reporter_id OR public.is_admin());
 
 DROP POLICY IF EXISTS "Allow update daily reports" ON public.daily_site_reports;
 CREATE POLICY "Allow update daily reports"
   ON public.daily_site_reports FOR UPDATE
-  TO public
-  USING (true);
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
 
 DROP POLICY IF EXISTS "Allow delete daily reports" ON public.daily_site_reports;
 CREATE POLICY "Allow delete daily reports"
   ON public.daily_site_reports FOR DELETE
-  TO public
-  USING (true);
+  TO authenticated
+  USING (public.is_admin());
 
--- Storage policies untuk site-reports
+-- Storage policies untuk site-reports (INSERT + UPDATE untuk upsert + SELECT)
 DROP POLICY IF EXISTS "Allow upload site report photos" ON storage.objects;
+DROP POLICY IF EXISTS "Allow update site report photos" ON storage.objects;
 CREATE POLICY "Allow upload site report photos"
   ON storage.objects FOR INSERT
-  TO public
-  WITH CHECK (bucket_id = 'site-reports');
+  TO authenticated
+  WITH CHECK (
+    bucket_id = 'site-reports'
+    AND ((storage.foldername(name))[1] = auth.uid()::text OR public.is_admin())
+  );
+
+CREATE POLICY "Allow update site report photos"
+  ON storage.objects FOR UPDATE
+  TO authenticated
+  USING (
+    bucket_id = 'site-reports'
+    AND ((storage.foldername(name))[1] = auth.uid()::text OR public.is_admin())
+  )
+  WITH CHECK (
+    bucket_id = 'site-reports'
+    AND ((storage.foldername(name))[1] = auth.uid()::text OR public.is_admin())
+  );
 
 DROP POLICY IF EXISTS "Allow select site report photos" ON storage.objects;
 CREATE POLICY "Allow select site report photos"

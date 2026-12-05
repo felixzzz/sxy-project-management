@@ -1,8 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { calculateDistanceHaversine } from '@/lib/geo/haversine';
+import { calculateDistanceHaversine, isGpsAccuracyAcceptable } from '@/lib/geo/haversine';
 import { DEFAULT_SITE, MOCK_USERS } from '@/lib/mock-data';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import {
+  createPrivilegedOrSessionClient,
+  requireAuthenticatedUser,
+} from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
+import {
+  determineCheckInStatus,
+  determineCheckOutStatus,
+  formatTimeID,
+  getWIBDayBoundsISO,
+  getWIBParts,
+} from '@/lib/utils';
+import { AttendanceStatus } from '@/types/attendance';
+
+const isValidUUID = (id?: string) =>
+  Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
 
 export async function POST(req: NextRequest) {
   try {
@@ -18,47 +32,66 @@ export async function POST(req: NextRequest) {
       notes,
     } = body;
 
-    // 1. Validasi Kelengkapan Parameter
-    if (!action || !userId || latitude === undefined || longitude === undefined || !photoBase64) {
+    if (action !== 'check_in' && action !== 'check_out') {
       return NextResponse.json(
-        { error: 'Parameter tidak lengkap: action, userId, latitude, longitude, dan foto wajib ada.' },
+        { error: 'Parameter action tidak valid (harus check_in atau check_out).' },
         { status: 400 }
       );
     }
 
-    // 2. Sanitasi UUID agar selalu kompatibel dengan tipe UUID Postgres
-    const isValidUUID = (id?: string) =>
-      Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+    const latNum = Number(latitude);
+    const lngNum = Number(longitude);
+    const accNum = accuracy !== null && accuracy !== undefined ? Number(accuracy) : null;
 
-    const safeSiteId = isValidUUID(siteId)
-      ? siteId
-      : '11111111-1111-1111-1111-111111111111';
+    if (
+      latitude === undefined ||
+      longitude === undefined ||
+      !Number.isFinite(latNum) ||
+      !Number.isFinite(lngNum) ||
+      latNum < -90 ||
+      latNum > 90 ||
+      lngNum < -180 ||
+      lngNum > 180
+    ) {
+      return NextResponse.json(
+        { error: 'Koordinat GPS (latitude/longitude) wajib ada dan harus valid.' },
+        { status: 400 }
+      );
+    }
 
-    const safeUserId = isValidUUID(userId)
-      ? userId
-      : '00000000-0000-0000-0000-000000000001';
-
-    // Ambil Data Site Terkini dari Database atau Fallback DEFAULT_SITE
     let site = DEFAULT_SITE;
+    let verifiedUserId = isValidUUID(userId) ? userId : '00000000-0000-0000-0000-000000000001';
     let supabase = null;
 
+    // 1. Autentikasi Sesi & Ambil Konfigurasi Site Aktif jika Supabase terpasang
     if (isSupabaseConfigured()) {
-      supabase = await createServerSupabaseClient();
-      if (supabase) {
-        // Cek status keaktifan akun pengguna
-        const { data: userProfile } = await supabase
-          .from('profiles')
-          .select('is_active, full_name')
-          .eq('id', safeUserId)
-          .maybeSingle();
+      const auth = await requireAuthenticatedUser();
+      if (!auth.ok) {
+        return auth.response;
+      }
 
-        if (userProfile && userProfile.is_active === false) {
-          return NextResponse.json(
-            {
-              error: `Absensi Ditolak: Akun atas nama ${userProfile.full_name || 'pengguna'} sedang dinonaktifkan oleh Administrator proyek.`,
-            },
-            { status: 403 }
-          );
+      // Cegah spoofing userId: staf hanya bisa absen untuk akunnya sendiri (kecuali Admin)
+      verifiedUserId =
+        auth.context.isAdmin && isValidUUID(userId) ? userId : auth.context.userId;
+
+      supabase = await createPrivilegedOrSessionClient();
+      if (supabase) {
+        // Jika admin melakukan aksi atas nama user lain, pastikan user target aktif
+        if (verifiedUserId !== auth.context.userId) {
+          const { data: targetProfile } = await supabase
+            .from('profiles')
+            .select('is_active, full_name')
+            .eq('id', verifiedUserId)
+            .maybeSingle();
+
+          if (targetProfile && targetProfile.is_active === false) {
+            return NextResponse.json(
+              {
+                error: `Absensi Ditolak: Akun atas nama ${targetProfile.full_name || 'pengguna'} sedang dinonaktifkan.`,
+              },
+              { status: 403 }
+            );
+          }
         }
 
         // Ambil konfigurasi site aktif terkini
@@ -71,22 +104,48 @@ export async function POST(req: NextRequest) {
           .maybeSingle();
 
         if (dbSite) {
-          site = dbSite;
+          site = { ...DEFAULT_SITE, ...dbSite };
         }
       }
     }
 
-    // 3. SERVER-SIDE GEOFENCE VALIDATION (Wajib dihitung ulang di server demi keamanan)
+    const safeSiteId = isValidUUID(site.id)
+      ? site.id
+      : isValidUUID(siteId)
+      ? siteId
+      : '11111111-1111-1111-1111-111111111111';
+
+    // 2. Validasi Kebijakan Foto Selfie (require_selfie)
+    const requireSelfie = site.require_selfie !== false;
+    if (requireSelfie && !photoBase64) {
+      return NextResponse.json(
+        { error: 'Foto selfie langsung wajib dilampirkan sesuai kebijakan keamanan proyek.' },
+        { status: 400 }
+      );
+    }
+
+    // 3. Validasi Batas Akurasi Sinyal GPS (max_gps_accuracy)
+    const maxGpsAccuracy = site.max_gps_accuracy || 100;
+    if (accNum !== null && !isGpsAccuracyAcceptable(accNum, maxGpsAccuracy)) {
+      return NextResponse.json(
+        {
+          error: `Absensi Ditolak: Sinyal GPS kurang akurat (±${Math.round(
+            accNum
+          )}m). Tunggu beberapa detik di ruang terbuka hingga akurasi minimal ±${maxGpsAccuracy}m.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    // 4. SERVER-SIDE GEOFENCE VALIDATION (Wajib dihitung ulang di server)
     const verifiedDistanceMeters = calculateDistanceHaversine(
-      latitude,
-      longitude,
+      latNum,
+      lngNum,
       site.latitude,
       site.longitude
     );
 
-    const isWithinGeofence = verifiedDistanceMeters <= site.radius_meters;
-
-    if (!isWithinGeofence) {
+    if (verifiedDistanceMeters > site.radius_meters) {
       return NextResponse.json(
         {
           error: `Absensi Ditolak: Anda berada di luar radius area ${site.name}. Jarak Anda: ${Math.round(
@@ -99,159 +158,223 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Simpan ke Supabase jika terkonfigurasi
+    const now = new Date();
+    const nowISO = now.toISOString();
+
+    // 5. Validasi Hari Kerja Operasional saat Check-In (jika lembur dinonaktifkan)
+    if (action === 'check_in' && Array.isArray(site.work_days) && site.work_days.length > 0) {
+      const { dayNameID } = getWIBParts(now);
+      if (!site.work_days.includes(dayNameID) && site.allow_overtime === false) {
+        return NextResponse.json(
+          {
+            error: `Absensi Ditolak: Hari ${dayNameID} bukan hari kerja operasional proyek ${site.name}.`,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    const calculatedCheckInStatus = determineCheckInStatus(
+      now,
+      site.work_start_time || '08:00',
+      site.late_tolerance_minutes ?? 15
+    );
+
+    // 6. Simpan ke Supabase jika terkonfigurasi
     if (supabase) {
-      // Pastikan record project_site terdaftar di database
-      try {
-        await supabase.from('project_sites').upsert({
-          id: safeSiteId,
-          name: site.name,
-          address: site.address,
-          latitude: site.latitude,
-          longitude: site.longitude,
-          radius_meters: site.radius_meters,
-          is_active: true,
-        });
-      } catch (err) {
-        console.warn('Upsert project_site error:', err);
-      }
+      // Cegah double check-in pada hari kalender WIB yang sama
+      if (action === 'check_in') {
+        const { startISO, endISO } = getWIBDayBoundsISO();
+        const { data: existingToday } = await supabase
+          .from('attendances')
+          .select('id, check_in_time')
+          .eq('user_id', verifiedUserId)
+          .gte('check_in_time', startISO)
+          .lte('check_in_time', endISO)
+          .order('check_in_time', { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-        // Upload foto ke Supabase Storage (attendance-photos)
-        let photoUrl = photoBase64;
-        try {
-          const photoBuffer = Buffer.from(
-            photoBase64.replace(/^data:image\/\w+;base64,/, ''),
-            'base64'
+        if (existingToday) {
+          return NextResponse.json(
+            {
+              error: `Anda sudah melakukan absensi masuk hari ini pada pukul ${formatTimeID(
+                existingToday.check_in_time
+              )} WIB.`,
+            },
+            { status: 409 }
           );
-          const fileName = `${safeUserId}/${action}-${Date.now()}.jpg`;
-
-          const { error: uploadError } = await supabase.storage
-            .from('attendance-photos')
-            .upload(fileName, photoBuffer, {
-              contentType: 'image/jpeg',
-              upsert: true,
-            });
-
-          if (!uploadError) {
-            const { data: publicUrlData } = supabase.storage
-              .from('attendance-photos')
-              .getPublicUrl(fileName);
-            if (publicUrlData?.publicUrl) {
-              photoUrl = publicUrlData.publicUrl;
-            }
-          } else {
-            console.warn('Storage upload error:', uploadError);
-          }
-        } catch (err) {
-          console.warn('Photo storage processing error:', err);
-        }
-
-        if (action === 'check_in') {
-          const { data, error } = await supabase
-            .from('attendances')
-            .insert({
-              user_id: safeUserId,
-              site_id: safeSiteId,
-              check_in_time: new Date().toISOString(),
-              check_in_lat: latitude,
-              check_in_lng: longitude,
-              check_in_accuracy: accuracy || null,
-              check_in_distance_meters: verifiedDistanceMeters,
-              check_in_photo_url: photoUrl,
-              status: 'present',
-              is_within_geofence: true,
-              notes: notes || null,
-            })
-            .select('*')
-            .single();
-
-          if (error) {
-            console.error('Supabase attendances insert error:', error);
-            return NextResponse.json({ error: error.message }, { status: 500 });
-          }
-
-          return NextResponse.json({ success: true, data });
-        } else {
-          // Check-out: Ambil 1 record absensi masuk terbaru yang belum memiliki check_out_time
-          const { data: openRecord, error: findError } = await supabase
-            .from('attendances')
-            .select('id')
-            .eq('user_id', safeUserId)
-            .is('check_out_time', null)
-            .order('check_in_time', { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (findError) {
-            console.error('Supabase attendances find open record error:', findError);
-            return NextResponse.json({ error: findError.message }, { status: 500 });
-          }
-
-          if (!openRecord) {
-            return NextResponse.json(
-              { error: 'Data absensi masuk yang belum pulang tidak ditemukan.' },
-              { status: 404 }
-            );
-          }
-
-          const { data, error } = await supabase
-            .from('attendances')
-            .update({
-              check_out_time: new Date().toISOString(),
-              check_out_lat: latitude,
-              check_out_lng: longitude,
-              check_out_accuracy: accuracy || null,
-              check_out_distance_meters: verifiedDistanceMeters,
-              check_out_photo_url: photoUrl,
-              notes: notes || null,
-            })
-            .eq('id', openRecord.id)
-            .select('*')
-            .maybeSingle();
-
-          if (error) {
-            console.error('Supabase attendances check-out update error:', error);
-            return NextResponse.json({ error: error.message }, { status: 500 });
-          }
-
-          if (!data) {
-            return NextResponse.json(
-              { error: 'Gagal memperbarui data absensi pulang.' },
-              { status: 404 }
-            );
-          }
-
-          return NextResponse.json({ success: true, data });
         }
       }
 
-    // 5. Fallback Mock Response (Saat user belum memasukkan API keys Supabase di .env.local)
+      // Upload foto ke Supabase Storage (attendance-photos) jika foto dikirim
+      let photoUrl = '';
+      if (photoBase64 && typeof photoBase64 === 'string') {
+        if (photoBase64.startsWith('http://') || photoBase64.startsWith('https://')) {
+          photoUrl = photoBase64;
+        } else {
+          try {
+            const base64Clean = photoBase64.replace(/^data:image\/\w+;base64,/, '');
+            const photoBuffer = Buffer.from(base64Clean, 'base64');
+            const fileName = `${verifiedUserId}/${action}-${Date.now()}.jpg`;
+
+            const { error: uploadError } = await supabase.storage
+              .from('attendance-photos')
+              .upload(fileName, photoBuffer, {
+                contentType: 'image/jpeg',
+                upsert: true,
+              });
+
+            if (!uploadError) {
+              const { data: publicUrlData } = supabase.storage
+                .from('attendance-photos')
+                .getPublicUrl(fileName);
+              if (publicUrlData?.publicUrl) {
+                photoUrl = publicUrlData.publicUrl;
+              }
+            } else {
+              console.error('Attendance storage upload error:', uploadError);
+              return NextResponse.json(
+                {
+                  error: `Gagal mengunggah foto absensi ke Storage: ${uploadError.message}. Pastikan bucket 'attendance-photos' sudah aktif.`,
+                },
+                { status: 500 }
+              );
+            }
+          } catch (err) {
+            console.error('Photo storage processing error:', err);
+            return NextResponse.json(
+              { error: 'Gagal memproses file foto selfie absensi.' },
+              { status: 400 }
+            );
+          }
+        }
+      }
+
+      if (action === 'check_in') {
+        const { data, error } = await supabase
+          .from('attendances')
+          .insert({
+            user_id: verifiedUserId,
+            site_id: safeSiteId,
+            check_in_time: nowISO,
+            check_in_lat: latNum,
+            check_in_lng: lngNum,
+            check_in_accuracy: accNum,
+            check_in_distance_meters: verifiedDistanceMeters,
+            check_in_photo_url: photoUrl,
+            status: calculatedCheckInStatus,
+            is_within_geofence: true,
+            notes: notes ? String(notes).trim() : null,
+          })
+          .select('*')
+          .single();
+
+        if (error) {
+          console.error('Supabase attendances insert error:', error);
+          return NextResponse.json({ error: error.message }, { status: 500 });
+        }
+
+        return NextResponse.json({ success: true, data });
+      } else {
+        // Check-out: Ambil 1 record absensi masuk terbaru yang belum memiliki check_out_time
+        const { data: openRecord, error: findError } = await supabase
+          .from('attendances')
+          .select('id, status, notes')
+          .eq('user_id', verifiedUserId)
+          .is('check_out_time', null)
+          .order('check_in_time', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (findError) {
+          console.error('Supabase attendances find open record error:', findError);
+          return NextResponse.json({ error: findError.message }, { status: 500 });
+        }
+
+        if (!openRecord) {
+          return NextResponse.json(
+            { error: 'Data absensi masuk yang belum pulang tidak ditemukan.' },
+            { status: 404 }
+          );
+        }
+
+        const nextStatus = determineCheckOutStatus(
+          (openRecord.status as AttendanceStatus) || 'present',
+          now,
+          site.work_end_time || '17:00',
+          site.allow_overtime !== false
+        );
+
+        const trimmedNote = notes ? String(notes).trim() : '';
+        const combinedNotes =
+          openRecord.notes && trimmedNote
+            ? `${openRecord.notes} | Pulang: ${trimmedNote}`
+            : trimmedNote || openRecord.notes || null;
+
+        const { data, error } = await supabase
+          .from('attendances')
+          .update({
+            check_out_time: nowISO,
+            check_out_lat: latNum,
+            check_out_lng: lngNum,
+            check_out_accuracy: accNum,
+            check_out_distance_meters: verifiedDistanceMeters,
+            check_out_photo_url: photoUrl || null,
+            status: nextStatus,
+            notes: combinedNotes,
+          })
+          .eq('id', openRecord.id)
+          .select('*')
+          .maybeSingle();
+
+        if (error) {
+          console.error('Supabase attendances check-out update error:', error);
+          return NextResponse.json({ error: error.message }, { status: 500 });
+        }
+
+        if (!data) {
+          return NextResponse.json(
+            { error: 'Gagal memperbarui data absensi pulang.' },
+            { status: 404 }
+          );
+        }
+
+        return NextResponse.json({ success: true, data });
+      }
+    }
+
+    // 7. Fallback Mock Response (Saat user belum memasukkan API keys Supabase di .env.local)
     const isCheckout = action === 'check_out';
+    const finalStatus: AttendanceStatus = isCheckout
+      ? determineCheckOutStatus('present', now, site.work_end_time || '17:00', site.allow_overtime !== false)
+      : calculatedCheckInStatus;
+
     const newRecord = {
       id: `att-${Date.now()}`,
-      user_id: userId,
+      user_id: verifiedUserId,
       user: MOCK_USERS.find((u) => u.id === userId) || MOCK_USERS[0],
       site_id: site.id,
       site: site,
       check_in_time: isCheckout
         ? new Date(Date.now() - 8 * 3600000).toISOString()
-        : new Date().toISOString(),
-      check_in_lat: latitude,
-      check_in_lng: longitude,
-      check_in_accuracy: accuracy,
+        : nowISO,
+      check_in_lat: latNum,
+      check_in_lng: lngNum,
+      check_in_accuracy: accNum ?? undefined,
       check_in_distance_meters: verifiedDistanceMeters,
       check_in_photo_url: isCheckout
         ? 'https://images.unsplash.com/photo-1541888946425-d0fbb1861593?w=500&auto=format&fit=crop&q=80'
-        : photoBase64,
-      check_out_time: isCheckout ? new Date().toISOString() : undefined,
-      check_out_lat: isCheckout ? latitude : undefined,
-      check_out_lng: isCheckout ? longitude : undefined,
+        : photoBase64 || '',
+      check_out_time: isCheckout ? nowISO : undefined,
+      check_out_lat: isCheckout ? latNum : undefined,
+      check_out_lng: isCheckout ? lngNum : undefined,
       check_out_distance_meters: isCheckout ? verifiedDistanceMeters : undefined,
       check_out_photo_url: isCheckout ? photoBase64 : undefined,
-      status: 'present',
+      status: finalStatus,
       is_within_geofence: true,
       notes,
-      created_at: new Date().toISOString(),
+      created_at: nowISO,
     };
 
     return NextResponse.json({

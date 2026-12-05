@@ -211,8 +211,7 @@ export function ReportDetailModal({
           <button
             onClick={() => {
               const waText = generateWhatsAppReportText(report);
-              navigator.clipboard.writeText(waText);
-              onCopyWA('Format Laporan WhatsApp berhasil disalin ke clipboard!');
+              onCopyWA(waText);
             }}
             className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 text-xs cursor-pointer shadow-sm"
           >

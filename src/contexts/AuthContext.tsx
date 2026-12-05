@@ -19,6 +19,8 @@ const AuthContext = createContext<AuthContextType>({
   refreshProfile: async () => {},
 });
 
+const SUPER_ADMIN_EMAIL = 'felix@salim.bz';
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -40,26 +42,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
 
-      const isOwner = userEmail.toLowerCase() === 'felix@salim.bz';
+      const isOwner = userEmail.toLowerCase() === SUPER_ADMIN_EMAIL;
 
       if (data) {
-        // Otomatis jadikan felix@salim.bz sebagai Admin jika masih bertipe staff
         if (isOwner && data.role !== 'admin') {
-          await supabase
-            .from('profiles')
-            .update({ role: 'admin', job_position: 'Project Director' })
-            .eq('id', userId);
-
           return {
             ...data,
             role: 'admin',
-            job_position: 'Project Director',
+            job_position: data.job_position || 'Project Director',
           } as UserProfile;
         }
         return data as UserProfile;
       }
 
-      // Jika baris profile belum ada, buat profile baru
+      // Fallback in-memory / self-insert untuk user baru dengan role standar ('staff')
       const fallbackProfile: UserProfile = {
         id: userId,
         email: userEmail,
@@ -70,7 +66,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         created_at: new Date().toISOString(),
       };
 
-      await supabase.from('profiles').upsert(fallbackProfile);
+      if (!isOwner) {
+        await supabase.from('profiles').upsert(fallbackProfile);
+      }
       return fallbackProfile;
     } catch (err) {
       console.error('Error fetching profile:', err);
@@ -92,16 +90,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const {
-        data: { session },
-      } = await supabase.auth.getSession();
+        data: { user: authUser },
+      } = await supabase.auth.getUser();
 
-      if (session?.user) {
-        const profile = await fetchProfile(session.user.id, session.user.email || '');
-        if (profile) {
-          setUser(profile);
-        } else {
-          setUser(null);
-        }
+      if (authUser) {
+        const profile = await fetchProfile(authUser.id, authUser.email || '');
+        setUser(profile);
       } else {
         setUser(null);
       }
@@ -130,13 +124,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const {
-          data: { session },
-        } = await supabase.auth.getSession();
+          data: { user: authUser },
+        } = await supabase.auth.getUser();
 
         if (!isMounted) return;
 
-        if (session?.user) {
-          const profile = await fetchProfile(session.user.id, session.user.email || '');
+        if (authUser) {
+          const profile = await fetchProfile(authUser.id, authUser.email || '');
           if (isMounted) setUser(profile);
         } else {
           if (isMounted) setUser(null);
@@ -156,7 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
+    } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (session?.user) {
         const profile = await fetchProfile(session.user.id, session.user.email || '');
         if (isMounted) setUser(profile);

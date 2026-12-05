@@ -18,7 +18,7 @@ import {
   Eye,
 } from 'lucide-react';
 import { ProjectSite, UserProfile, AttendanceRecord } from '@/types/attendance';
-import { formatDateID, formatTimeID } from '@/lib/utils';
+import { formatDateID, formatTimeID, getAttendanceStatusLabel, isPunctualStatus } from '@/lib/utils';
 import { SelectedPhotoData } from '../modals/PhotoLightboxModal';
 
 export const MONTH_NAMES = [
@@ -63,7 +63,7 @@ interface AdminReportsTabProps {
   dailyStaffRows: Array<{
     profile: UserProfile;
     attendance?: AttendanceRecord;
-    status: 'present' | 'late' | 'absent';
+    status: AttendanceRecord['status'] | 'absent';
   }>;
   monthlyOverallStats: {
     totalLogs: number;
@@ -386,10 +386,10 @@ export function AdminReportsTab({
                       </td>
 
                       <td className="px-4 py-3.5">
-                        {status === 'present' ? (
+                        {isPunctualStatus(status) ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold">
                             <CheckCircle2 className="w-3 h-3" />
-                            <span>Tepat Waktu</span>
+                            <span>{getAttendanceStatusLabel(status)}</span>
                           </span>
                         ) : status === 'late' ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[11px] font-bold">
@@ -767,15 +767,15 @@ export function AdminReportsTab({
                         </td>
 
                         <td className="px-4 py-3.5">
-                          {att.status === 'present' ? (
+                          {isPunctualStatus(att.status) ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold">
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Tepat Waktu</span>
+                              <span>{getAttendanceStatusLabel(att.status)}</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold">
                               <AlertCircle className="w-3 h-3" />
-                              <span>Terlambat</span>
+                              <span>{getAttendanceStatusLabel(att.status)}</span>
                             </span>
                           )}
                         </td>
