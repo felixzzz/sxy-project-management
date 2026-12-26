@@ -3,6 +3,24 @@ import { PAYMENT_DOCUMENT_BUCKET, type PaymentAttachmentFile } from '@/types/pay
 
 const SIGNED_URL_EXPIRES_SECONDS = 3600;
 const MAX_MOCK_DATA_URI_BYTES = 4 * 1024 * 1024;
+const inFlightDriveFolders = new Map<string, Promise<string>>();
+
+function sanitizeDriveFolderLabel(value: string): string {
+  return value
+    .replace(/[/\\]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export function buildPaymentDriveFolderName(documentNo: string, vendorName?: string): string {
+  const cleanDoc = sanitizeDriveFolderLabel(documentNo || '') || 'PA-Unassigned';
+  const cleanVendor = sanitizeDriveFolderLabel(vendorName || '');
+  return cleanVendor ? `${cleanDoc} - ${cleanVendor}` : cleanDoc;
+}
 
 function sanitizePathSegment(value: string, fallback: string): string {
   const cleaned = value
@@ -86,20 +104,111 @@ async function exchangeGoogleDriveAccessToken(): Promise<string> {
   return tokenJson.access_token;
 }
 
+async function findOrCreateGoogleDriveSubfolder(params: {
+  accessToken: string;
+  folderName: string;
+  parentFolderId?: string;
+}): Promise<string> {
+  const { accessToken, folderName, parentFolderId } = params;
+  const cacheKey = `${parentFolderId || 'root'}::${folderName}`;
+  const existingPromise = inFlightDriveFolders.get(cacheKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async (): Promise<string> => {
+    const queryParts = [
+      `name = '${escapeDriveQueryValue(folderName)}'`,
+      `mimeType = 'application/vnd.google-apps.folder'`,
+      `trashed = false`,
+    ];
+    if (parentFolderId) {
+      queryParts.push(`'${escapeDriveQueryValue(parentFolderId)}' in parents`);
+    }
+
+    const searchParams = new URLSearchParams({
+      q: queryParts.join(' and '),
+      fields: 'files(id,name)',
+      pageSize: '5',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+
+    const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?${searchParams.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (listRes.ok) {
+      const listData = (await listRes.json()) as { files?: Array<{ id?: string }> };
+      const existingId = listData.files?.[0]?.id;
+      if (existingId) {
+        return existingId;
+      }
+    }
+
+    const metadata: Record<string, unknown> = {
+      name: folderName,
+      mimeType: 'application/vnd.google-apps.folder',
+    };
+    if (parentFolderId) {
+      metadata.parents = [parentFolderId];
+    }
+
+    const createRes = await fetch(
+      'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(metadata),
+      }
+    );
+
+    if (!createRes.ok) {
+      const errText = await createRes.text().catch(() => '');
+      throw new Error(`Gagal membuat subfolder Google Drive '${folderName}' (${createRes.status}): ${errText}`);
+    }
+
+    const created = (await createRes.json()) as { id?: string };
+    if (!created.id) {
+      throw new Error(`Google Drive tidak mengembalikan id subfolder '${folderName}'.`);
+    }
+    return created.id;
+  })();
+
+  inFlightDriveFolders.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightDriveFolders.delete(cacheKey);
+  }
+}
+
 async function uploadToGoogleDrive(params: {
   fileBuffer: Buffer;
   fileName: string;
   mimeType: string;
+  subfolderName?: string;
 }): Promise<{ id: string; url: string }> {
   const accessToken = await exchangeGoogleDriveAccessToken();
-  const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
+  const rootFolderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
+  const targetFolderId = params.subfolderName
+    ? await findOrCreateGoogleDriveSubfolder({
+        accessToken,
+        folderName: params.subfolderName,
+        parentFolderId: rootFolderId || undefined,
+      })
+    : rootFolderId;
 
   const metadata: Record<string, unknown> = {
     name: params.fileName,
     mimeType: params.mimeType,
   };
-  if (folderId) {
-    metadata.parents = [folderId];
+  if (targetFolderId) {
+    metadata.parents = [targetFolderId];
   }
 
   const boundary = `-------sxy-pa-${crypto.randomUUID().replace(/-/g, '')}`;
@@ -154,10 +263,19 @@ export async function uploadPaymentFile(params: {
   mimeType: string;
   category: 'invoice' | 'evidence';
   documentNo: string;
+  vendorName?: string;
   preferredProvider?: 'supabase' | 'gdrive';
 }): Promise<PaymentAttachmentFile> {
-  const { supabase, fileBuffer, originalName, mimeType, category, documentNo, preferredProvider } =
-    params;
+  const {
+    supabase,
+    fileBuffer,
+    originalName,
+    mimeType,
+    category,
+    documentNo,
+    vendorName,
+    preferredProvider,
+  } = params;
   const safeDocFolder = sanitizePathSegment(documentNo, 'unassigned');
   const safeFileName = sanitizeFileName(originalName);
   const safeMimeType = mimeType?.trim() || 'application/octet-stream';
@@ -173,11 +291,13 @@ export async function uploadPaymentFile(params: {
   // 1. Google Drive (opsional jika diminta & terkonfigurasi)
   if (target === 'gdrive' && isGoogleDriveConfigured()) {
     try {
-      const driveName = `${safeDocFolder}_${category}_${Date.now()}_${safeFileName}`;
+      const subfolderName = buildPaymentDriveFolderName(documentNo, vendorName);
+      const driveName = `${category}_${Date.now()}_${safeFileName}`;
       const result = await uploadToGoogleDrive({
         fileBuffer,
         fileName: driveName,
         mimeType: safeMimeType,
+        subfolderName,
       });
       return {
         id,

@@ -348,6 +348,7 @@ async function uploadAttachmentBatch(params: {
   files: File[];
   category: 'invoice' | 'evidence';
   documentNo: string;
+  vendorName?: string;
   storageTarget: 'supabase' | 'gdrive';
 }): Promise<PaymentAttachmentFile[]> {
   if (params.files.length === 0) return [];
@@ -361,6 +362,7 @@ async function uploadAttachmentBatch(params: {
         mimeType: file.type || 'application/octet-stream',
         category: params.category,
         documentNo: params.documentNo,
+        vendorName: params.vendorName,
         preferredProvider: params.storageTarget,
       });
     })
@@ -853,6 +855,7 @@ export async function POST(req: NextRequest) {
         files: invoiceFiles,
         category: 'invoice',
         documentNo,
+        vendorName: companyName,
         storageTarget: effectiveStorageTarget,
       }),
       uploadAttachmentBatch({
@@ -860,6 +863,7 @@ export async function POST(req: NextRequest) {
         files: evidenceFiles,
         category: 'evidence',
         documentNo,
+        vendorName: companyName,
         storageTarget: effectiveStorageTarget,
       }),
     ]);
@@ -1385,12 +1389,14 @@ export async function PATCH(req: NextRequest) {
     }
 
     const docNoForUpload = (updates.document_no as string | undefined) || existing.document_no;
+    const vendorNameForUpload = (updates.company_name as string | undefined) || existing.company_name;
     const [uploadedInvoices, uploadedEvidences] = await Promise.all([
       uploadAttachmentBatch({
         supabase,
         files: invoiceFiles,
         category: 'invoice',
         documentNo: docNoForUpload,
+        vendorName: vendorNameForUpload,
         storageTarget: effectiveStorageTarget,
       }),
       uploadAttachmentBatch({
@@ -1398,6 +1404,7 @@ export async function PATCH(req: NextRequest) {
         files: evidenceFiles,
         category: 'evidence',
         documentNo: docNoForUpload,
+        vendorName: vendorNameForUpload,
         storageTarget: effectiveStorageTarget,
       }),
     ]);
