@@ -453,3 +453,175 @@ CREATE POLICY "Allow select site report photos"
   TO public
   USING (bucket_id = 'site-reports');
 
+-- ==============================================================================
+-- MODUL 3: PAYMENT APPLICATION & MASTER VENDOR (KHUSUS PORTAL ADMIN)
+-- ==============================================================================
+
+-- 13. TABEL MASTER VENDOR / PENERIMA PEMBAYARAN
+CREATE TABLE IF NOT EXISTS public.payment_vendors (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    company_name TEXT NOT NULL,
+    company_code TEXT,
+    location_name TEXT,
+    location_code TEXT,
+    payee_name TEXT NOT NULL,
+    payee_id_no TEXT,
+    payee_ext_no TEXT,
+    bank_name TEXT,
+    bank_account_no TEXT,
+    bank_account_holder TEXT,
+    default_cost_center_code TEXT,
+    default_project_no TEXT,
+    default_usage TEXT,
+    default_amount NUMERIC(15,2) DEFAULT 0,
+    default_payment_type TEXT NOT NULL CHECK (
+      default_payment_type IN ('unset', 'cash', 'cheque_giro', 'letter_transfer', 'telegraphic_transfer', 'others')
+    ) DEFAULT 'unset',
+    notes TEXT,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- SEED MASTER VENDOR AWAL (VNW Enjiniring)
+INSERT INTO public.payment_vendors (
+  id,
+  company_name,
+  payee_name,
+  bank_name,
+  bank_account_no,
+  bank_account_holder,
+  default_usage,
+  default_amount,
+  default_payment_type,
+  is_active
+) VALUES (
+  '22222222-2222-2222-2222-222222222201',
+  'VNW Enjiniring',
+  'Valentinus Nanang Wibisono',
+  'Mandiri',
+  '137-000-5124-272',
+  'Valentinus Nanang Wibisono',
+  E'Fee Pekerjaan pengawasan Berkala\nProyek Sekolah Guang Ming Pusat',
+  23000000,
+  'unset',
+  true
+)
+ON CONFLICT (id) DO NOTHING;
+
+-- 14. TABEL PENGAJUAN PEMBAYARAN (PAYMENT APPLICATIONS)
+CREATE TABLE IF NOT EXISTS public.payment_applications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    site_id UUID DEFAULT '11111111-1111-1111-1111-111111111111',
+    vendor_id UUID REFERENCES public.payment_vendors(id) ON DELETE SET NULL,
+    document_no TEXT NOT NULL,
+    effective_date DATE,
+    revision INTEGER NOT NULL DEFAULT 1,
+    company_name TEXT NOT NULL,
+    company_code TEXT,
+    location_name TEXT,
+    location_code TEXT,
+    application_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    cost_center_code TEXT,
+    payee_name TEXT NOT NULL,
+    payee_id_no TEXT,
+    payee_ext_no TEXT,
+    project_no TEXT,
+    applicant_id UUID,
+    applicant_name TEXT NOT NULL,
+    applicant_id_no TEXT,
+    applicant_ext_no TEXT,
+    number_of_evidences INTEGER NOT NULL DEFAULT 0,
+    invoice_files JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence_files JSONB NOT NULL DEFAULT '[]'::jsonb,
+    usage_description TEXT NOT NULL,
+    bank_name TEXT,
+    bank_account_no TEXT,
+    bank_account_holder TEXT,
+    is_for_payment BOOLEAN NOT NULL DEFAULT TRUE,
+    payment_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+    is_write_off_advance BOOLEAN NOT NULL DEFAULT FALSE,
+    advance_no TEXT,
+    write_off_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+    payment_type TEXT NOT NULL CHECK (
+      payment_type IN ('unset', 'cash', 'cheque_giro', 'letter_transfer', 'telegraphic_transfer', 'others')
+    ) DEFAULT 'unset',
+    cheque_giro_no TEXT,
+    payment_type_other TEXT,
+    status TEXT NOT NULL CHECK (
+      status IN ('draft', 'submitted', 'verified', 'approved', 'paid', 'rejected')
+    ) DEFAULT 'submitted',
+    request_approved_by TEXT,
+    request_approved_date DATE,
+    superior_name TEXT NOT NULL DEFAULT 'Mariana & Efendy',
+    accounting_verified_by TEXT,
+    accounting_verified_date DATE,
+    payment_approved_by TEXT NOT NULL DEFAULT 'Agustinus Tan',
+    payment_approved_title TEXT NOT NULL DEFAULT 'Project Director',
+    payment_approved_date DATE,
+    cashier_name TEXT,
+    cashier_date DATE,
+    received_by_name TEXT,
+    received_date DATE,
+    rejection_reason TEXT,
+    internal_notes TEXT,
+    created_by UUID,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Indexes
+CREATE INDEX IF NOT EXISTS idx_payment_applications_date ON public.payment_applications(application_date DESC);
+CREATE INDEX IF NOT EXISTS idx_payment_applications_status ON public.payment_applications(status);
+CREATE INDEX IF NOT EXISTS idx_payment_applications_document_no ON public.payment_applications(document_no);
+CREATE INDEX IF NOT EXISTS idx_payment_applications_vendor_id ON public.payment_applications(vendor_id);
+
+-- 15. STORAGE BUCKET PRIVAT UNTUK DOKUMEN PAYMENT APPLICATION
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('payment-documents', 'payment-documents', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
+
+-- 16. RLS & POLICIES KHUSUS ADMIN UNTUK PAYMENT VENDORS, APPLICATIONS & STORAGE
+ALTER TABLE public.payment_vendors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payment_applications ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Payment vendors admin only" ON public.payment_vendors;
+CREATE POLICY "Payment vendors admin only"
+  ON public.payment_vendors FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Payment applications admin only" ON public.payment_applications;
+CREATE POLICY "Payment applications admin only"
+  ON public.payment_applications FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "Allow select payment documents" ON storage.objects;
+DROP POLICY IF EXISTS "Allow upload payment documents" ON storage.objects;
+DROP POLICY IF EXISTS "Allow update payment documents" ON storage.objects;
+DROP POLICY IF EXISTS "Allow delete payment documents" ON storage.objects;
+
+CREATE POLICY "Allow select payment documents"
+  ON storage.objects FOR SELECT
+  TO authenticated
+  USING (bucket_id = 'payment-documents' AND public.is_admin());
+
+CREATE POLICY "Allow upload payment documents"
+  ON storage.objects FOR INSERT
+  TO authenticated
+  WITH CHECK (bucket_id = 'payment-documents' AND public.is_admin());
+
+CREATE POLICY "Allow update payment documents"
+  ON storage.objects FOR UPDATE
+  TO authenticated
+  USING (bucket_id = 'payment-documents' AND public.is_admin())
+  WITH CHECK (bucket_id = 'payment-documents' AND public.is_admin());
+
+CREATE POLICY "Allow delete payment documents"
+  ON storage.objects FOR DELETE
+  TO authenticated
+  USING (bucket_id = 'payment-documents' AND public.is_admin());
+

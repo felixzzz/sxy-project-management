@@ -4,7 +4,13 @@ import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'reac
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { DEFAULT_SITE, MOCK_USERS, MOCK_DAILY_REPORTS } from '@/lib/mock-data';
+import {
+  DEFAULT_SITE,
+  MOCK_USERS,
+  MOCK_DAILY_REPORTS,
+  MOCK_PAYMENT_APPLICATIONS,
+  MOCK_PAYMENT_VENDORS,
+} from '@/lib/mock-data';
 import {
   AttendanceRecord,
   UserProfile,
@@ -13,6 +19,20 @@ import {
   DailySiteReport,
   WeatherCondition,
 } from '@/types/attendance';
+import {
+  DEFAULT_PAYMENT_APPROVER_NAME,
+  DEFAULT_PAYMENT_APPROVER_TITLE,
+  DEFAULT_SUPERIOR_NAME,
+  type PaymentApplication,
+  type PaymentApplicationStatus,
+  type PaymentVendor,
+} from '@/types/payment';
+import {
+  cleanApplicantDisplayName,
+  generatePaymentWhatsAppText,
+  getPaymentStatusMeta,
+  getPaymentTypeLabel,
+} from '@/lib/payment-utils';
 import {
   escapeCsvCell,
   formatTimeID,
@@ -41,6 +61,7 @@ import {
   RefreshCw,
   FileBarChart,
   FileText,
+  Receipt,
   CheckCircle2,
   X,
 } from 'lucide-react';
@@ -54,6 +75,7 @@ import {
   MONTH_NAMES,
   formatDuration,
 } from '@/components/admin/tabs/AdminReportsTab';
+import { AdminPaymentApplicationsTab } from '@/components/admin/tabs/AdminPaymentApplicationsTab';
 import { AdminStaffTab } from '@/components/admin/tabs/AdminStaffTab';
 import {
   AdminSiteSettingsTab,
@@ -69,12 +91,16 @@ import {
 import { ReportDetailModal } from '@/components/admin/modals/ReportDetailModal';
 import { EditReportModal } from '@/components/admin/modals/EditReportModal';
 import { StaffModal } from '@/components/admin/modals/StaffModal';
+import { PaymentApplicationModal } from '@/components/admin/modals/PaymentApplicationModal';
+import { VendorModal } from '@/components/admin/modals/VendorModal';
+import { PaymentApplicationPrintModal } from '@/components/admin/payments/PaymentApplicationPrintSheet';
 
 type AdminTab =
   | 'overview'
   | 'attendance'
   | 'site_reports'
   | 'reports'
+  | 'payment_applications'
   | 'staff'
   | 'site'
   | 'workhours'
@@ -91,6 +117,9 @@ function AdminDashboardInner() {
   const activeTab: AdminTab = tabParam || 'overview';
   const setActiveTab = (tab: AdminTab) => {
     router.replace(`/admin?tab=${tab}`, { scroll: false });
+  };
+  const setLegacyActiveTab = (tab: Exclude<AdminTab, 'payment_applications'>) => {
+    setActiveTab(tab);
   };
 
   // Core Data State
@@ -147,6 +176,31 @@ function AdminDashboardInner() {
   const [editingReport, setEditingReport] = useState<DailySiteReport | null>(null);
   const [deletingReport, setDeletingReport] = useState<DailySiteReport | null>(null);
 
+  // Payment Application & Master Vendor State
+  const [paymentApplications, setPaymentApplications] = useState<PaymentApplication[]>([]);
+  const [paymentVendors, setPaymentVendors] = useState<PaymentVendor[]>([]);
+  const [paymentStorageInfo, setPaymentStorageInfo] = useState<
+    | {
+        defaultProvider: 'supabase' | 'gdrive';
+        gdriveReady: boolean;
+        supabaseReady: boolean;
+      }
+    | undefined
+  >(undefined);
+  const [isLoadingPayments, setIsLoadingPayments] = useState<boolean>(false);
+  const [paymentModalMode, setPaymentModalMode] = useState<'create' | 'edit' | 'duplicate' | null>(null);
+  const [paymentModalApp, setPaymentModalApp] = useState<PaymentApplication | null>(null);
+  const [deletingPaymentApp, setDeletingPaymentApp] = useState<PaymentApplication | null>(null);
+  const [printingPaymentApp, setPrintingPaymentApp] = useState<PaymentApplication | null>(null);
+  const [showAddVendorModal, setShowAddVendorModal] = useState<boolean>(false);
+  const [editingVendor, setEditingVendor] = useState<PaymentVendor | null>(null);
+  const [deletingVendor, setDeletingVendor] = useState<PaymentVendor | null>(null);
+
+  const showToast = useCallback((message: string, duration = 3500) => {
+    setSaveNotification(message);
+    setTimeout(() => setSaveNotification(null), duration);
+  }, []);
+
   // Settings State (Site & Operasional)
   const [siteForm, setSiteForm] = useState<SiteFormData>({
     name: DEFAULT_SITE.name,
@@ -192,17 +246,49 @@ function AdminDashboardInner() {
   const loadDashboardData = useCallback(async () => {
     if (!user || user.role !== 'admin') return;
     setIsLoading(true);
+    setIsLoadingPayments(true);
+
+    const paymentsPromise = fetch('/api/admin/payment-applications?limit=200')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    const vendorsPromise = fetch('/api/admin/payment-vendors')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
 
     try {
       const supabase = createClient();
       if (!supabase) {
+        const [paymentsJson, vendorsJson] = await Promise.all([
+          paymentsPromise,
+          vendorsPromise,
+        ]);
+
         setProfiles(MOCK_USERS);
         setDailyReports(MOCK_DAILY_REPORTS);
-        setIsLoading(false);
+        setPaymentApplications(
+          Array.isArray(paymentsJson?.data)
+            ? paymentsJson.data
+            : MOCK_PAYMENT_APPLICATIONS
+        );
+        if (paymentsJson?.storageInfo) {
+          setPaymentStorageInfo(paymentsJson.storageInfo);
+        }
+        setPaymentVendors(
+          Array.isArray(vendorsJson?.data)
+            ? vendorsJson.data
+            : MOCK_PAYMENT_VENDORS
+        );
         return;
       }
 
-      const [profilesRes, siteRes, attendancesRes, reportsJson] = await Promise.all([
+      const [
+        profilesRes,
+        siteRes,
+        attendancesRes,
+        reportsJson,
+        paymentsJson,
+        vendorsJson,
+      ] = await Promise.all([
         supabase
           .from('profiles')
           .select('*')
@@ -222,6 +308,8 @@ function AdminDashboardInner() {
         fetch('/api/reports?limit=200')
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
+        paymentsPromise,
+        vendorsPromise,
       ]);
 
       const profilesData = profilesRes.data;
@@ -273,9 +361,24 @@ function AdminDashboardInner() {
       if (reportsJson?.data && Array.isArray(reportsJson.data)) {
         setDailyReports(reportsJson.data);
       }
+
+      setPaymentApplications(
+        Array.isArray(paymentsJson?.data)
+          ? paymentsJson.data
+          : MOCK_PAYMENT_APPLICATIONS
+      );
+      if (paymentsJson?.storageInfo) {
+        setPaymentStorageInfo(paymentsJson.storageInfo);
+      }
+      setPaymentVendors(
+        Array.isArray(vendorsJson?.data)
+          ? vendorsJson.data
+          : MOCK_PAYMENT_VENDORS
+      );
     } catch (err) {
       console.warn('Error loading dashboard data:', err);
     } finally {
+      setIsLoadingPayments(false);
       setIsLoading(false);
     }
   }, [user]);
@@ -992,6 +1095,332 @@ function AdminDashboardInner() {
     downloadCsv(`Site_Diary_GuangJi_${todayStr}.csv`, headers, rows);
   };
 
+  // Payment Application & Master Vendor Handlers
+  const refreshPaymentData = useCallback(async () => {
+    const [paymentsJson, vendorsJson] = await Promise.all([
+      fetch('/api/admin/payment-applications?limit=200')
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch('/api/admin/payment-vendors')
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]);
+
+    if (Array.isArray(paymentsJson?.data)) {
+      setPaymentApplications(paymentsJson.data);
+    }
+    if (paymentsJson?.storageInfo) {
+      setPaymentStorageInfo(paymentsJson.storageInfo);
+    }
+    if (Array.isArray(vendorsJson?.data)) {
+      setPaymentVendors(vendorsJson.data);
+    }
+  }, []);
+
+  const handleCreatePaymentApplication = (presetVendor?: PaymentVendor) => {
+    if (!presetVendor) {
+      setPaymentModalApp(null);
+      setPaymentModalMode('create');
+      return;
+    }
+
+    const draftDate = todayStr || toWIBDateString(new Date());
+    const presetApp: PaymentApplication = {
+      id: '',
+      site_id: site.id || DEFAULT_SITE.id,
+      vendor_id: presetVendor.id,
+      document_no: '',
+      revision: 1,
+      company_name: presetVendor.company_name || '',
+      company_code: presetVendor.company_code || '',
+      location_name: presetVendor.location_name || '',
+      location_code: presetVendor.location_code || '',
+      application_date: draftDate,
+      cost_center_code: presetVendor.default_cost_center_code || '',
+      payee_name: presetVendor.payee_name || '',
+      payee_id_no: presetVendor.payee_id_no || '',
+      payee_ext_no: presetVendor.payee_ext_no || '',
+      project_no: presetVendor.default_project_no || '',
+      applicant_id: user?.id || null,
+      applicant_name: cleanApplicantDisplayName(user?.full_name),
+      number_of_evidences: 0,
+      invoice_files: [],
+      evidence_files: [],
+      usage_description: presetVendor.default_usage || '',
+      bank_name: presetVendor.bank_name || '',
+      bank_account_no: presetVendor.bank_account_no || '',
+      bank_account_holder: presetVendor.bank_account_holder || '',
+      is_for_payment: true,
+      payment_amount: presetVendor.default_amount || 0,
+      is_write_off_advance: false,
+      write_off_amount: 0,
+      payment_type: presetVendor.default_payment_type || 'unset',
+      status: 'submitted',
+      superior_name: DEFAULT_SUPERIOR_NAME,
+      payment_approved_by: DEFAULT_PAYMENT_APPROVER_NAME,
+      payment_approved_title: DEFAULT_PAYMENT_APPROVER_TITLE,
+      created_at: new Date().toISOString(),
+    };
+
+    setPaymentModalApp(presetApp);
+    setPaymentModalMode('create');
+  };
+
+  const handleSubmitPaymentApplication = async (formData: FormData, isEdit: boolean) => {
+    const res = await fetch('/api/admin/payment-applications', {
+      method: isEdit ? 'PATCH' : 'POST',
+      body: formData,
+    });
+
+    const resJson = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(resJson?.error || 'Gagal menyimpan Payment Application.');
+    }
+
+    if (resJson?.storageInfo) {
+      setPaymentStorageInfo(resJson.storageInfo);
+    }
+    await refreshPaymentData();
+    setPaymentModalMode(null);
+    setPaymentModalApp(null);
+
+    const docNo = resJson?.data?.document_no || '';
+    showToast(
+      isEdit
+        ? `Payment Application ${docNo} berhasil diperbarui.`
+        : `Payment Application ${docNo} berhasil disimpan.`,
+      4000
+    );
+  };
+
+  const handleDeletePaymentApplication = async (app: PaymentApplication) => {
+    const res = await fetch(
+      `/api/admin/payment-applications?id=${encodeURIComponent(app.id)}`,
+      { method: 'DELETE' }
+    );
+
+    const resJson = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(resJson?.error || 'Gagal menghapus Payment Application.');
+    }
+
+    setPaymentApplications((prev) => prev.filter((item) => item.id !== app.id));
+    setDeletingPaymentApp(null);
+    showToast(`Payment Application ${app.document_no} berhasil dihapus.`, 3500);
+  };
+
+  const handleQuickPaymentStatusChange = async (
+    app: PaymentApplication,
+    nextStatus: PaymentApplicationStatus
+  ) => {
+    try {
+      const res = await fetch('/api/admin/payment-applications', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: app.id, status: nextStatus }),
+      });
+
+      const resJson = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(resJson?.error || 'Gagal mengubah status Payment Application.');
+      }
+
+      if (resJson?.data) {
+        setPaymentApplications((prev) =>
+          prev.map((item) => (item.id === app.id ? resJson.data : item))
+        );
+      }
+
+      const statusLabel = getPaymentStatusMeta(nextStatus).label;
+      showToast(`Status ${app.document_no} diubah menjadi ${statusLabel}.`, 3500);
+    } catch (err) {
+      console.error(err);
+      showToast(
+        err instanceof Error ? err.message : 'Gagal mengubah status Payment Application.',
+        4000
+      );
+    }
+  };
+
+  const handleCopyPaymentWA = (app: PaymentApplication) => {
+    navigator.clipboard.writeText(generatePaymentWhatsAppText(app));
+    showToast('Format Payment Application disalin untuk WhatsApp!', 3000);
+  };
+
+  const handleExportPaymentCsv = (filteredApps: PaymentApplication[]) => {
+    const headers = [
+      'No',
+      'No. Dokumen',
+      'Revisi',
+      'Tanggal',
+      'Status',
+      'Perusahaan',
+      'Kode Perusahaan',
+      'Lokasi',
+      'Penerima',
+      'NIK',
+      'Bank',
+      'No. Rekening',
+      'Atas Nama',
+      'Cost Center',
+      'Project No.',
+      'Pemohon',
+      'Jumlah Bukti Slip',
+      'Keperluan',
+      'For Payment',
+      'Write-off Advance',
+      'No. Advance',
+      'Jenis Pembayaran',
+      'Superior',
+      'Verifikasi Akunting',
+      'Tgl Verifikasi',
+      'Disetujui Oleh',
+      'Jabatan',
+      'Tgl Setuju',
+      'Kasir',
+      'Tgl Bayar',
+      'Diterima Oleh',
+      'Tgl Terima',
+      'Total Nominal',
+    ];
+
+    const rows = filteredApps.map((app, idx) => {
+      const totalNominal = app.is_for_payment
+        ? Number(app.payment_amount || 0)
+        : Number(app.write_off_amount || 0);
+      return [
+        idx + 1,
+        app.document_no,
+        app.revision ?? 1,
+        app.application_date,
+        getPaymentStatusMeta(app.status).label,
+        app.company_name,
+        app.company_code || '-',
+        app.location_name || '-',
+        app.payee_name,
+        app.payee_id_no || '-',
+        app.bank_name || '-',
+        app.bank_account_no || '-',
+        app.bank_account_holder || '-',
+        app.cost_center_code || '-',
+        app.project_no || '-',
+        app.applicant_name,
+        app.number_of_evidences ?? app.evidence_files?.length ?? 0,
+        (app.usage_description || '-').replace(/\r?\n/g, ' | '),
+        app.is_for_payment ? 'Ya' : 'Tidak',
+        app.is_write_off_advance ? 'Ya' : 'Tidak',
+        app.advance_no || '-',
+        getPaymentTypeLabel(app.payment_type),
+        app.superior_name || '-',
+        app.accounting_verified_by || '-',
+        app.accounting_verified_date || '-',
+        app.payment_approved_by || '-',
+        app.payment_approved_title || '-',
+        app.payment_approved_date || '-',
+        app.cashier_name || '-',
+        app.cashier_date || '-',
+        app.received_by_name || '-',
+        app.received_date || '-',
+        totalNominal,
+      ];
+    });
+
+    downloadCsv(
+      `Payment_Applications_GuangJi_${todayStr || toWIBDateString(new Date())}.csv`,
+      headers,
+      rows
+    );
+    showToast(`${filteredApps.length} Payment Application berhasil diekspor ke CSV.`, 3000);
+  };
+
+  const handleSaveVendor = async (
+    data: Partial<PaymentVendor> & { company_name: string; payee_name: string },
+    editingId?: string
+  ) => {
+    const isEdit = Boolean(editingId);
+    const res = await fetch('/api/admin/payment-vendors', {
+      method: isEdit ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(isEdit ? { id: editingId, ...data } : data),
+    });
+
+    const resJson = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(resJson?.error || 'Gagal menyimpan data master vendor.');
+    }
+
+    const vendorsJson = await fetch('/api/admin/payment-vendors')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+
+    if (Array.isArray(vendorsJson?.data)) {
+      setPaymentVendors(vendorsJson.data);
+    } else if (resJson?.data) {
+      setPaymentVendors((prev) =>
+        isEdit
+          ? prev.map((v) => (v.id === editingId ? resJson.data : v))
+          : [...prev, resJson.data]
+      );
+    }
+
+    setShowAddVendorModal(false);
+    setEditingVendor(null);
+    showToast(
+      isEdit
+        ? `Master Vendor ${data.company_name} berhasil diperbarui.`
+        : `Master Vendor ${data.company_name} berhasil ditambahkan.`,
+      3500
+    );
+  };
+
+  const handleDeleteVendor = async (vendor: PaymentVendor) => {
+    const res = await fetch(
+      `/api/admin/payment-vendors?id=${encodeURIComponent(vendor.id)}`,
+      { method: 'DELETE' }
+    );
+
+    const resJson = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(resJson?.error || 'Gagal menghapus master vendor.');
+    }
+
+    setPaymentVendors((prev) => prev.filter((v) => v.id !== vendor.id));
+    setDeletingVendor(null);
+    showToast(`Master Vendor ${vendor.company_name} berhasil dihapus.`, 3500);
+  };
+
+  const handleToggleVendorActive = async (vendor: PaymentVendor) => {
+    try {
+      const nextActive = !vendor.is_active;
+      const res = await fetch('/api/admin/payment-vendors', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: vendor.id, is_active: nextActive }),
+      });
+
+      const resJson = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(resJson?.error || 'Gagal mengubah status vendor.');
+      }
+
+      setPaymentVendors((prev) =>
+        prev.map((v) =>
+          v.id === vendor.id ? resJson?.data || { ...v, is_active: nextActive } : v
+        )
+      );
+      showToast(
+        `Status vendor ${vendor.company_name} diubah menjadi ${nextActive ? 'AKTIF' : 'NONAKTIF'}.`,
+        3000
+      );
+    } catch (err) {
+      console.error(err);
+      showToast(
+        err instanceof Error ? err.message : 'Gagal mengubah status vendor.',
+        4000
+      );
+    }
+  };
+
   if (isAuthLoading || !user) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white space-y-3">
@@ -1007,6 +1436,7 @@ function AdminDashboardInner() {
     { id: 'attendance' as AdminTab, label: 'Log Presensi', icon: ClipboardList, count: attendances.length },
     { id: 'site_reports' as AdminTab, label: 'Laporan Proyek (Site Diary)', icon: FileText, count: dailyReports.length, badge: 'Baru' },
     { id: 'reports' as AdminTab, label: 'Rekap Presensi & Jam Kerja', icon: FileBarChart },
+    { id: 'payment_applications' as AdminTab, label: 'Payment Application', icon: Receipt, count: paymentApplications.length, badge: 'Admin' },
     { id: 'staff' as AdminTab, label: 'Kelola Tim & Staff', icon: Users, count: profiles.length },
     { id: 'site' as AdminTab, label: 'Lokasi Site & Geofence', icon: MapPin },
     { id: 'workhours' as AdminTab, label: 'Jam Kerja & Shift', icon: Clock },
@@ -1018,7 +1448,7 @@ function AdminDashboardInner() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col lg:flex-row antialiased selection:bg-amber-500 selection:text-slate-950">
       {/* Toast Notification Banner */}
       {saveNotification && (
-        <div className="fixed top-4 right-4 z-50 max-w-md px-4 py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 text-white text-xs font-semibold rounded-2xl shadow-2xl flex items-center gap-2.5 border border-emerald-400/40 animate-in fade-in slide-in-from-top-4 duration-300">
+        <div className="fixed top-4 right-4 z-[60] max-w-md px-4 py-3 bg-gradient-to-r from-emerald-600 to-emerald-700 text-white text-xs font-semibold rounded-2xl shadow-2xl flex items-center gap-2.5 border border-emerald-400/40 animate-in fade-in slide-in-from-top-4 duration-300">
           <CheckCircle2 className="w-5 h-5 shrink-0 text-white" />
           <span className="flex-1">{saveNotification}</span>
           <button
@@ -1220,7 +1650,9 @@ function AdminDashboardInner() {
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <span className="text-amber-500 font-semibold">Yayasan Guang Ji</span>
               <span>/</span>
-              <span className="capitalize">{activeTab}</span>
+              <span className="capitalize">
+                {navItems.find((n) => n.id === activeTab)?.label || activeTab}
+              </span>
             </div>
             <h2 className="text-lg font-extrabold text-white tracking-tight mt-0.5">
               {navItems.find((n) => n.id === activeTab)?.label || 'Dashboard Proyek'}
@@ -1258,7 +1690,7 @@ function AdminDashboardInner() {
               reportsToday={reportsToday}
               totalHeadcountToday={totalHeadcountToday}
               latestWeatherCondition={latestWeatherCondition}
-              setActiveTab={setActiveTab}
+              setActiveTab={setLegacyActiveTab}
               setSelectedPhoto={setSelectedPhoto}
             />
           )}
@@ -1274,7 +1706,7 @@ function AdminDashboardInner() {
               setStatusFilter={setStatusFilter}
               handleExportCSV={handleExportCSV}
               setSelectedPhoto={setSelectedPhoto}
-              setActiveTab={setActiveTab}
+              setActiveTab={setLegacyActiveTab}
             />
           )}
 
@@ -1333,6 +1765,33 @@ function AdminDashboardInner() {
               handleExportMonthlyReport={handleExportMonthlyReport}
               handleExportStaffReport={handleExportStaffReport}
               setSelectedPhoto={setSelectedPhoto}
+            />
+          )}
+
+          {activeTab === 'payment_applications' && (
+            <AdminPaymentApplicationsTab
+              applications={paymentApplications}
+              vendors={paymentVendors}
+              isLoading={isLoadingPayments}
+              storageInfo={paymentStorageInfo}
+              onCreateApplication={handleCreatePaymentApplication}
+              onEditApplication={(app) => {
+                setPaymentModalApp(app);
+                setPaymentModalMode('edit');
+              }}
+              onDuplicateApplication={(app) => {
+                setPaymentModalApp(app);
+                setPaymentModalMode('duplicate');
+              }}
+              onDeleteApplication={(app) => setDeletingPaymentApp(app)}
+              onPrintApplication={(app) => setPrintingPaymentApp(app)}
+              onQuickStatusChange={handleQuickPaymentStatusChange}
+              onCopyWA={handleCopyPaymentWA}
+              onExportCsv={handleExportPaymentCsv}
+              onAddVendor={() => setShowAddVendorModal(true)}
+              onEditVendor={(vendor) => setEditingVendor(vendor)}
+              onDeleteVendor={(vendor) => setDeletingVendor(vendor)}
+              onToggleVendorActive={handleToggleVendorActive}
             />
           )}
 
@@ -1446,6 +1905,65 @@ function AdminDashboardInner() {
       <PhotoLightboxModal
         photo={selectedPhoto}
         onClose={() => setSelectedPhoto(null)}
+      />
+
+      {/* ============================================================ */}
+      {/* MODAL 5: PAYMENT APPLICATION MODAL */}
+      {/* ============================================================ */}
+      {(paymentModalMode || deletingPaymentApp) && (
+        <PaymentApplicationModal
+          key={`${paymentModalMode ?? 'closed'}-${paymentModalApp?.id || paymentModalApp?.vendor_id || deletingPaymentApp?.id || 'new'}`}
+          mode={paymentModalMode}
+          initialApplication={paymentModalApp}
+          deletingApplication={deletingPaymentApp}
+          vendors={paymentVendors}
+          existingDocNos={paymentApplications.map((a) => a.document_no)}
+          currentAdminName={user.full_name || 'Admin Proyek'}
+          storageInfo={paymentStorageInfo}
+          onClose={() => {
+            setPaymentModalMode(null);
+            setPaymentModalApp(null);
+          }}
+          onCloseDelete={() => setDeletingPaymentApp(null)}
+          onSubmitForm={handleSubmitPaymentApplication}
+          onConfirmDelete={handleDeletePaymentApplication}
+          onOpenAddVendor={() => setShowAddVendorModal(true)}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL 6: MASTER VENDOR MODAL (DI ATAS MODAL PA) */}
+      {/* ============================================================ */}
+      {(showAddVendorModal || editingVendor || deletingVendor) && (
+        <VendorModal
+          key={
+            editingVendor?.id ||
+            deletingVendor?.id ||
+            (showAddVendorModal ? 'vendor-add' : 'vendor-idle')
+          }
+          showAddModal={showAddVendorModal}
+          editingVendor={editingVendor}
+          deletingVendor={deletingVendor}
+          onCloseAdd={() => setShowAddVendorModal(false)}
+          onCloseEdit={() => setEditingVendor(null)}
+          onCloseDelete={() => setDeletingVendor(null)}
+          onSubmitSave={handleSaveVendor}
+          onConfirmDelete={handleDeleteVendor}
+        />
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL 7: PAYMENT APPLICATION PRINT PREVIEW MODAL */}
+      {/* ============================================================ */}
+      <PaymentApplicationPrintModal
+        key={printingPaymentApp?.id || 'payment-print-idle'}
+        application={printingPaymentApp}
+        onClose={() => setPrintingPaymentApp(null)}
+        onEdit={(app) => {
+          setPrintingPaymentApp(null);
+          setPaymentModalApp(app);
+          setPaymentModalMode('edit');
+        }}
       />
     </div>
   );
